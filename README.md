@@ -1,68 +1,152 @@
-# Java-Based Online Quiz Platform
+# Java-Based Online Quiz Platform — Scholar Studio 2.0
 
-An enterprise-grade academic **Java** project implementing a comprehensive online quiz platform for Java programming education: participants take **timed quizzes** with an interactive question navigation palette, receive **real-time scores and analytics**, and review their **performance reports**; quiz creators author questions, manage options, and submit quizzes; and administrators govern users, quiz approvals, system settings, and platform reports.
+An enterprise-grade academic **Java** project implementing an online quiz platform across both a **Java Swing desktop client** and a **Java Servlet web portal** backed by **MySQL** over **plain JDBC**:
+- **Participants** browse approved assessments, take timed quizzes with a live countdown timer and interactive question navigator, receive instant scoring with question-by-question answer rationales, and inspect attempt history & performance charts.
+- **Quiz Creators** author quizzes and four-choice (`A`–`D`) questions with marks and explanations, submit quizzes for approval, inspect participant results, and write evaluation feedback.
+- **Administrators** govern user accounts and role assignments, inspect and approve/reject submitted quizzes, configure global system settings (dynamic pass percentage and timer enforcement), and view platform reports.
 
-> **100% Java Stack Throughout** &mdash; Core Java (Java 17/21), OOP Design, Swing GUI with FlatLaf Modern Look & Feel, Java Servlets (Jakarta/Javax), Direct JDBC, and MySQL. There is **no React, Next.js, Node.js, Express, Python, or PHP** anywhere in this project.
-
----
-
-## 🚀 Quick Start — Desktop Swing Application
-
-Requirements: Java 17+, MySQL Server 8.x running, Maven 3.8+.
-
-1. **Initialize Database** (MySQL):
-   ```sql
-   mysql -u root -p < database/schema.sql
-   mysql -u root -p < database/sample_data.sql
-   ```
-2. **Verify Database Credentials**:
-   Inspect or edit `src/main/resources/config.properties`:
-   ```properties
-   db.driver=com.mysql.cj.jdbc.Driver
-   db.url=jdbc:mysql://localhost:3306/java_quiz_platform?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true&characterEncoding=UTF-8
-   db.user=root
-   db.password=root
-   ```
-3. **Launch the Swing Application**:
-   ```powershell
-   mvn compile exec:java
-   ```
+> **100% Java Stack Throughout** — Core Java 17, OOP Architecture, Swing GUI with FlatLaf 3.4.1 & custom `Graphics2D` components, Java Servlets (`javax.servlet` 4.0 / Apache Tomcat 9), Direct JDBC (`PreparedStatement`, batching, transactions), and MySQL 8.
 
 ---
 
-## 🌐 Quick Start — Apache Tomcat Web Module
+## 1. Prerequisites
 
-1. **Build Deployable WAR**:
+Before building or running the application, ensure you have:
+
+| Requirement | Version / Notes | Needed For |
+|---|---|---|
+| **Java Development Kit (JDK)** | **Java 17+** (`<maven.compiler.release>17</maven.compiler.release>`) with `JAVA_HOME` configured | Building, Testing, Desktop App, Tomcat |
+| **Apache Maven** | **3.8+** (`mvn` available on `PATH`) | Compilation, JUnit tests, `exec:java`, WAR packaging |
+| **MySQL Server** | **MySQL 8.x** running locally (default port `3306`) + `mysql` CLI | Database persistence (`java_quiz_platform`) |
+| **Apache Tomcat** | **Tomcat 9.x** (`javax.servlet` 4.0 compatible; Tomcat 10+ uses `jakarta.servlet` and is not supported) | Hosting the Servlet Web Portal (`.war`) |
+| **Desktop GUI Session** | Windows / macOS / X11 display environment | Launching the Swing Desktop Application |
+| **Docker** *(Optional)* | Docker Engine / Docker Desktop | Containerized Servlet deployment via [Dockerfile](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/Dockerfile) |
+
+> **Note for Automated Tests Only:** Running `mvn test` uses an in-memory **H2** database configured in test scope so all 54 tests run safely without requiring or modifying your live MySQL database.
+
+---
+
+## 2. One-Time Database & Config Setup
+
+### Step 1 — Initialize MySQL Schema & Sample Data
+Make sure your MySQL 8 server is running, then create the `java_quiz_platform` database and load [schema.sql](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/database/schema.sql) and [sample_data.sql](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/database/sample_data.sql).
+
+**Option A — Windows PowerShell Script ([scripts/init-mysql.ps1](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/scripts/init-mysql.ps1)):**
+```powershell
+# If mysql.exe is on PATH (prompts securely for password):
+powershell -ExecutionPolicy Bypass -File scripts\init-mysql.ps1
+
+# If mysql.exe is not on PATH (common on Windows):
+powershell -ExecutionPolicy Bypass -File scripts\init-mysql.ps1 `
+    -MySqlBin "C:\Program Files\MySQL\MySQL Server 8.0\bin"
+```
+
+**Option B — Standard MySQL CLI (Windows / macOS / Linux):**
+```bash
+mysql -u root -p < database/schema.sql
+mysql -u root -p < database/sample_data.sql
+```
+
+### Step 2 — Verify Database Credentials
+Database settings are loaded by [DatabaseConnection.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/database/DatabaseConnection.java) from `src/main/resources/config.properties` (see [config.properties.example](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/config.properties.example) for the template):
+
+```properties
+db.driver=com.mysql.cj.jdbc.Driver
+db.url=jdbc:mysql://localhost:3306/java_quiz_platform?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true&characterEncoding=UTF-8
+db.user=root
+db.password=<your_mysql_password>
+```
+
+You can also override connection settings at runtime via environment variables (`DB_URL` or cloud `MYSQL_URL`, `DB_USER`, `DB_PASSWORD`). Remember to rebuild the WAR (`mvn clean package`) after editing `src/main/resources/config.properties` so the updated resource is packaged into `target/java-quiz-platform.war`.
+
+---
+
+## 3. How to Run the Application
+
+### A. Run the Automated Test Suite (H2 In-Memory DB)
+```powershell
+mvn test
+```
+Executes all **54 JUnit 5 tests** across connection config parsing, JDBC DAO operations, timer thread safety, submission-token idempotency, Servlet CSRF/token verification, Swing submission flow, and input validation.
+
+---
+
+### B. Run the Swing Desktop Application (`QuizApplication`)
+```powershell
+mvn compile exec:java
+```
+Launches [QuizApplication.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/QuizApplication.java) on the Swing Event Dispatch Thread with the FlatLaf Light Look & Feel initialized (`Scholar Studio 2.0`).
+
+---
+
+### C. Run the Java Servlet Web Portal (Apache Tomcat 9)
+
+1. **Build the WAR & run all tests:**
    ```powershell
    mvn clean package
    ```
-   This generates `target/java-quiz-platform.war` and executes all unit tests.
-2. **Deploy to Tomcat**:
-   Copy `target/java-quiz-platform.war` to your Apache Tomcat `webapps/` directory.
-3. **Access Web Portal**:
-   Open your browser at:
+   Generates `target/java-quiz-platform.war`.
+
+2. **Deploy to Tomcat 9:**
+   - **Using [scripts/deploy-tomcat.ps1](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/scripts/deploy-tomcat.ps1):**
+     ```powershell
+     # Run from an Administrator PowerShell if Tomcat is under C:\Program Files\...
+     powershell -ExecutionPolicy Bypass -File scripts\deploy-tomcat.ps1 `
+         -TomcatHome "C:\Program Files\Apache Software Foundation\Tomcat 9.0"
+
+     # Or for XAMPP Tomcat:
+     powershell -ExecutionPolicy Bypass -File scripts\deploy-tomcat.ps1 `
+         -TomcatHome "C:\xampp\tomcat"
+     ```
+   - **Manual Deployment:**
+     Copy `target/java-quiz-platform.war` into your `<TOMCAT_9_HOME>/webapps/` folder (removing any old `webapps/java-quiz-platform` directory if redeploying).
+
+3. **Start Tomcat 9:**
+   Make sure `JAVA_HOME` points to JDK 17+ (and `CATALINA_HOME` points to your Tomcat 9 directory if launching `catalina.bat` directly):
+   ```powershell
+   $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
+   & "<TOMCAT_9_HOME>\bin\startup.bat"
    ```
+
+4. **Open in Browser:**
+   ```text
    http://localhost:8080/java-quiz-platform/
    ```
+   Sign-in portal: `http://localhost:8080/java-quiz-platform/login`  
+   Architecture documentation: `http://localhost:8080/java-quiz-platform/architecture.html`
 
 ---
 
-## 1. Project Objectives & Roles
-
-| Role | Core Capabilities |
-|------|-------------------|
-| **ADMINISTRATOR** | Secure sign in, User CRUD management (create, read, update, delete, search filter), role assignment, quiz approval workflow (inspect questions, approve/reject), system settings configuration, platform analytics |
-| **QUIZ CREATOR** | Secure sign in, quiz creation (title, description, duration), question authoring with A-D options and single correct answer, draft state management, submission for admin approval, participant evaluation reviews, personalized student feedback |
-| **PARTICIPANT** | Self-registration & sign in, view approved quizzes, timed test taking with live countdown thread, interactive question navigator palette, auto-submit on timeout, instant scoring & percentage calculation, detailed question-by-question review, attempt history |
-
----
-
-## 2. Architecture & Design System
-
-### A. Architectural Layers
+### D. Optional — Run the Web Portal via Docker ([Dockerfile](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/Dockerfile))
+Builds the WAR with `maven:3.9-eclipse-temurin-17` and runs it as `ROOT.war` on `tomcat:9.0-jre17-temurin-alpine`:
+```bash
+docker build -t java-quiz-platform .
+docker run -p 8080:8080 \
+  -e DB_URL="jdbc:mysql://host.docker.internal:3306/java_quiz_platform?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true&characterEncoding=UTF-8" \
+  -e DB_USER="root" \
+  -e DB_PASSWORD="your_password" \
+  java-quiz-platform
 ```
+Then open `http://localhost:8080/`.
+
+---
+
+## 4. Preconfigured Evaluator Accounts
+
+| Role | Email Address | Password | Core Capabilities |
+|---|---|---|---|
+| **ADMIN** | `admin@quiz.com` | `admin123` | Governance KPIs, User CRUD & roles, Quiz approval/rejection workflow & inspection dialog, dynamic pass percentage & timer settings, platform reports |
+| **QUIZ CREATOR** | `creator@quiz.com` | `creator123` | Create & edit quizzes, author `A`–`D` questions with marks & explanations, submit for admin approval, inspect student scores & add mentor feedback |
+| **PARTICIPANT** | `student@quiz.com` | `student123` | Self-registration, browse approved quizzes, timed attempts with interactive Question Navigator & auto-submit, instant result scorecard & review, attempt history & analytics |
+
+---
+
+## 5. Architecture & Scholar Studio 2.0 Design System
+
+### Architectural Layers
+```text
 ┌─────────────────────────────────┐       ┌─────────────────────────────────┐
-│     Swing GUI (FlatLaf Look)    │       │     Java Servlets (Web Portal)  │
+│  Swing Desktop (Scholar Studio) │       │     Java Servlets (Tomcat 9)    │
 └────────────────┬────────────────┘       └────────────────┬────────────────┘
                  │                                         │
                  └────────────────────┬────────────────────┘
@@ -70,147 +154,69 @@ Requirements: Java 17+, MySQL Server 8.x running, Maven 3.8+.
                            ┌──────────▼──────────┐
                            │    Service Layer    │ AuthenticationService, UserService,
                            │   (Business Logic   │ QuizService, ScoreService,
-                           │  & Validations)     │ ResultService, ResultManager (Sync)
-                           └──────────┬──────────┘
+                           │  & Validations)     │ ResultService, SystemSettingsService,
+                           └──────────┬──────────┘ ResultManager (synchronized stats)
                                       │
                            ┌──────────▼──────────┐
-                           │    DAO Layer        │ UserDAO, QuizDAO, QuestionDAO,
-                           │  (Interfaces)       │ OptionDAO, AttemptDAO, ResultDAO,
-                           │                     │ FeedbackDAO, SystemSettingsDAO
-                           └──────────┬──────────┘
-                                      │
-                           ┌──────────▼──────────┐
-                           │  DAO Implementation │ PreparedStatement, ResultSet,
-                           │     (Plain JDBC)    │ Batch Updates, Transactions
-                           └──────────┬──────────┘
+                           │     DAO Layer       │ UserDAO, QuizDAO, QuestionDAO,
+                           │  (Plain JDBC/MySQL) │ OptionDAO, AttemptDAO, ResultDAO,
+                           └──────────┬──────────┘ FeedbackDAO, SystemSettingsDAO
                                       │
                            ┌──────────▼──────────┐
                            │   MySQL Database    │ java_quiz_platform
                            └─────────────────────┘
 ```
 
-### B. UI/UX Design System Specifications
-Both the Swing desktop client and Servlet web application implement a unified, modern aesthetic:
-- **Primary Color**: Deep Navy (`#172554`) & Dark Navy (`#0F172A`)
-- **Accent Color**: Blue (`#3B82F6`) with hover states (`#2563EB`)
-- **Main Background**: Soft Neutral (`#F5F7FB`)
-- **Content Surfaces**: Pure White (`#FFFFFF`)
-- **Primary Typography**: Dark Slate (`#172033`)
-- **Secondary Typography**: Muted Slate (`#64748B`)
-- **Success State**: Emerald Green (`#10B981`)
-- **Warning State**: Amber (`#F59E0B`)
-- **Danger / Error State**: Coral Red (`#EF4444`)
-- **Borders & Dividers**: Light Neutral Gray (`#E2E8F0`)
+### Design Tokens & Desktop/Web UI ([UIUtil.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/gui/UIUtil.java) & [style.css](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/webapp/css/style.css))
+- **Color Palette**: Midnight Navy sidebar (`#111936`), Cool Off-White canvas (`#F3F5F9`), White elevated surfaces (`#FFFFFF`), Primary Cobalt Accent (`#2563EB`), Marigold highlight (`#F59E0B`), and role-distinct accents (`#4F46E5` Indigo for Admin, `#0D9488` Teal for Creator, `#2563EB` Cobalt for Participant).
+- **Custom Swing Components**: `RoundedCardPanel` (with viewport-safe clipped accents), `OptionCardButton`, `QuestionNavTile`, `KpiStatCard`, `StatusPillLabel`, and responsive `ViewportWidthPanel` wrappers tested at `980x640` and `1200x760`.
+- **Quiz Submission & Timer Safety**: UUID `submissionToken` idempotency across Swing and Servlets, transaction-bounded JDBC writes (`AttemptDAOImpl`), `synchronized` stats updates (`ResultManager`), EDT-marshaled `QuizTimer` callbacks (`SwingUtilities.invokeLater`), and direct post-submission navigation to `ResultPanel`.
 
 ---
 
-## 3. Key UI/UX Screen Improvements
+## 6. Project Structure
 
-1. **FlatLaf Modern Look & Feel**:
-   - Clean system typography antialiasing and rounded corners (`Button.arc: 8`, `Component.arc: 8`, `ProgressBar.arc: 8`).
-   - Unified color tokens defined in `UIUtil.java`.
-
-2. **Dashboard Shell Navigation (`DashboardFrame.java`)**:
-   - Modern sidebar with brand wordmark (`⚡ QuizPlatform`).
-   - **Active Navigation Highlighting**: Clicking any sidebar button highlights the active view in Accent Blue (`#3B82F6`) with bold typography while inactive items remain sleek dark navy.
-   - Header with user profile chip, email, and colored role pill badge.
-   - Distinct red logout action safely invalidating the session.
-
-3. **Participant Quiz Experience (`QuizAttemptPanel.java`)**:
-   - **Interactive Question Navigator Palette**: A grid of buttons (`1`, `2`, `3`... `N`) color-coded to show **Answered (Green)**, **Current (Blue)**, and **Unanswered (Gray)**. Clicking any button saves the current selection and jumps instantly.
-   - **Card-Style Radio Options**: Options are enclosed in clean white cards with hover states and a blue border/tint on selection.
-   - **Urgency Countdown Timer**: Header timer badge transitions from blue to amber (< 60s) and danger red (< 30s) before automatic submission.
-   - **Submission Confirmation**: Summarizes total questions, answered count, and unanswered warning before final submission.
-
-4. **Result Analytics Hero (`ResultPanel.java`)**:
-   - Large hero percentage badge with `PASSED` (>= 60%) or `NEEDS IMPROVEMENT` status.
-   - Progress bar and KPI metric boxes for Total Questions, Attempted, Correct, Incorrect, and Time Taken.
-   - Question review table featuring color-coded pill badges (`CORRECT`, `WRONG`, `SKIPPED`).
-
-5. **Admin Management Suite (`AdminDashboard.java`, `UserManagementPanel.java`, `QuizManagementPanel.java`)**:
-   - KPI metric cards for Total Users, Total Quizzes, Pending Approval, Approved, and Total Attempts.
-   - Real-time search filter in User Management.
-   - Status badge rendering for quiz states (`APPROVED`, `PENDING_APPROVAL`, `REJECTED`, `DRAFT`).
-   - Comprehensive quiz inspection dialog detailing every question, option, correct answer, and explanation.
-
-6. **Web Servlet Module (`style.css`, `WebPages.java`, `index.html`)**:
-   - Fully responsive layout with sticky header and card surfaces.
-   - Styled forms, tables, and badge pills matching desktop styling.
-
----
-
-## 4. Complete College Marking Rubric Mapping
-
-### Part A: Java GUI Based Projects (33 Marks Total)
-
-| Rubric Criterion | Marks | Proof in Codebase | Exact File & Method Location |
-|------------------|:-----:|-------------------|------------------------------|
-| **OOP: Polymorphism** | 2.5 | `user.displayDashboard()` called polymorphically on base `User` reference opening `AdminDashboard`, `QuizCreatorDashboard`, or `ParticipantDashboard`; `UserDAOImpl.mapRow()` constructs concrete instances based on role. | [LoginFrame.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/gui/LoginFrame.java#L138)<br>[UserDAOImpl.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/dao/impl/UserDAOImpl.java#L156) |
-| **OOP: Inheritance** | 2.5 | `Admin`, `QuizCreator`, and `Participant` extend abstract class `User`; `AdminDashboard`, `QuizCreatorDashboard`, and `ParticipantDashboard` extend `DashboardFrame`. | [Admin.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/model/Admin.java#L8)<br>[Participant.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/model/Participant.java#L8)<br>[DashboardFrame.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/gui/DashboardFrame.java#L29) |
-| **OOP: Exception Handling** | 2.5 | 6 custom checked exceptions (`DatabaseException`, `InvalidLoginException`, `InvalidQuizException`, `InvalidUserException`, `QuizNotFoundException`, `TimeExpiredException`) with full `try-catch-finally-throw-throws` propagation and meaningful user dialogs. | [exception package](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/exception)<br>[AuthenticationService.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/service/AuthenticationService.java#L35) |
-| **OOP: Interfaces** | 2.5 | Core operation interfaces implemented by service and DAO layers (`Authenticatable`, `UserOperations`, `QuizOperations`, `ResultOperations`, 8 DAO interfaces). | [Authenticatable.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/interfaces/Authenticatable.java)<br>[UserOperations.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/interfaces/UserOperations.java)<br>[QuizOperations.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/interfaces/QuizOperations.java) |
-| **Collections & Generics** | 6 | Use of `List<Question>`, `List<Quiz>`, `Map<Integer, Long>` (question answers), and the generic repository `Repository<T>` parameterized as `Repository<Quiz>`, `Repository<Question>`, and `Repository<Result>`. | [Repository.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/repository/Repository.java#L11)<br>[ResultManager.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/service/ResultManager.java#L28)<br>[QuizAttemptPanel.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/gui/QuizAttemptPanel.java#L53) |
-| **Multithreading & Synchronization** | 4 | `QuizTimer implements Runnable` runs on a dedicated background thread counting seconds via `Thread.sleep(1000)` and triggers `onTimeExpired()`. Marshalling to EDT via `SwingUtilities.invokeLater()`. `ResultManager.saveResult()` is `synchronized` to prevent lost updates between manual submit (EDT) and auto-submit (Timer thread). | [QuizTimer.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/timer/QuizTimer.java#L14)<br>[ResultManager.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/service/ResultManager.java#L47)<br>[QuizAttemptPanel.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/gui/QuizAttemptPanel.java#L75) |
-| **Classes for Database Operations** | 7 | Clear architectural segregation between GUI, Service, and DAO interfaces + implementations. No raw SQL inside GUI frames or servlets. | [dao package](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/dao)<br>[dao.impl package](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/dao/impl) |
-| **Database Connectivity using JDBC** | 3 | `DatabaseConnection` reads credentials from classpath `config.properties`, registers MySQL driver, and returns standard `java.sql.Connection`. | [DatabaseConnection.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/database/DatabaseConnection.java#L28) |
-| **JDBC Implementation** | 3 | Full CRUD using `PreparedStatement` (parameter binding against SQL injection), `ResultSet` mapping, generated keys retrieval, batch inserts (`executeBatch`), and multi-table transactional commits/rollbacks. | [AttemptDAOImpl.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/dao/impl/AttemptDAOImpl.java#L46)<br>[UserDAOImpl.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/dao/impl/UserDAOImpl.java#L35) |
+```text
+JAVA-QUIZ-GUVI/
+├── config.properties.example            # Template JDBC properties file
+├── Dockerfile                           # Multi-stage Maven + Tomcat 9 build
+├── pom.xml                              # Maven WAR build (Java 17, FlatLaf, MySQL, JUnit 5, H2)
+├── database/
+│   ├── schema.sql                       # Relational schema (users, quizzes, questions, options, attempts, results, feedback, settings)
+│   └── sample_data.sql                  # Seeded users, quizzes, 33 questions, 132 options, sample results
+├── scripts/
+│   ├── init-mysql.ps1                   # One-time MySQL schema + seed helper script
+│   └── deploy-tomcat.ps1                # WAR build + Tomcat 9 webapps deployment script
+└── src/
+    ├── main/
+    │   ├── java/com/quizplatform/
+    │   │   ├── QuizApplication.java     # Swing desktop entry point
+    │   │   ├── database/                # DatabaseConnection (config.properties + DB_URL/MYSQL_URL support)
+    │   │   ├── model/                   # User hierarchy (Admin, QuizCreator, Participant), Quiz, Question, Option, Result, Attempt, Feedback
+    │   │   ├── interfaces/              # Service capability contracts
+    │   │   ├── exception/               # Checked domain & persistence exceptions
+    │   │   ├── dao/ & dao/impl/         # Plain JDBC DAOs with PreparedStatement & transactions
+    │   │   ├── repository/              # Generic Repository<T>
+    │   │   ├── service/                 # Authentication, Quiz, Score, Result, SystemSettings, User services
+    │   │   ├── timer/                   # Threaded QuizTimer countdown
+    │   │   ├── util/                    # PasswordUtil (SHA-256) & ValidationUtil
+    │   │   ├── gui/                     # Scholar Studio 2.0 Swing frames, panels & custom Graphics2D widgets
+    │   │   └── servlet/                 # Tomcat 9 servlets (Login, Quiz, Result, Admin, Creator, WebPages)
+    │   ├── resources/
+    │   │   └── config.properties        # Active runtime JDBC configuration
+    │   └── webapp/
+    │       ├── index.html               # Landing portal
+    │       ├── architecture.html        # Interactive platform architecture overview
+    │       ├── css/style.css            # Scholar Studio 2.0 web stylesheet
+    │       └── WEB-INF/web.xml          # Servlet deployment descriptor
+    └── test/java/com/quizplatform/      # 54 JUnit 5 tests (DB config, JDBC ops, timer, tokens, security, UI submission flow)
+```
 
 ---
 
-### Part B: Java Web Based Projects (33 Marks Total)
+## 7. Build & Verification Status
 
-| Rubric Criterion | Marks | Proof in Codebase | Exact File & Method Location |
-|------------------|:-----:|-------------------|------------------------------|
-| **Problem Understanding & Solution Design** | 8 | End-to-end layered architecture: Servlets handle HTTP requests and delegate business logic to `Service` and `DAO` layers, reusing the domain model. | [QuizServlet.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/servlet/QuizServlet.java#L33)<br>[AdminServlet.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/servlet/AdminServlet.java#L32) |
-| **Core Java Concepts** | 10 | Encapsulation, abstraction, exception hierarchies, stream processing (`.filter()`, `.mapToDouble()`), and secure password hashing (`PasswordUtil`). | [PasswordUtil.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/util/PasswordUtil.java#L21)<br>[ValidationUtil.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/util/ValidationUtil.java#L16) |
-| **Database Integration using JDBC** | 8 | Servlets perform database queries exclusively through the DAO layer, guaranteeing connection pooling, parameter sanitation, and clean connection closures. | [AdminServlet.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/servlet/AdminServlet.java#L105)<br>[ResultServlet.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/servlet/ResultServlet.java#L56) |
-| **Servlets and Web Integration** | 7 | `@WebServlet` annotations, `doGet()` and `doPost()` lifecycle handling, session authorization (`HttpSession.getAttribute("role")`), HTTP status codes (`403 Forbidden`, `400 Bad Request`, `404 Not Found`), and web deployment configuration. | [LoginServlet.java](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/java/com/quizplatform/servlet/LoginServlet.java#L25)<br>[web.xml](file:///c:/Users/manis/OneDrive/Desktop/JAVA-QUIZ-GUVI/src/main/webapp/WEB-INF/web.xml) |
-
----
-
-## 5. Preconfigured Evaluator Accounts
-
-| Role | Email Address | Password | Permissions & Test Flow |
-|------|---------------|----------|--------------------------|
-| **ADMIN** | `admin@quiz.com` | `admin123` | Inspects dashboard counters, manages users, approves/rejects quiz #4, updates system settings, views all reports |
-| **QUIZ CREATOR** | `creator@quiz.com` | `creator123` | Creates new quizzes, authors questions with options, submits for admin approval, inspects student results, submits feedback |
-| **PARTICIPANT** | `student@quiz.com` | `student123` | Takes timed tests (quizzes 1, 2, 3), navigates via palette, views instant score report, checks performance history |
-
----
-
-## 6. Comprehensive Java Viva Questions & Answers
-
-### Q1: How does your project demonstrate Runtime Polymorphism?
-> **Answer**: When a user signs in through `LoginFrame`, the authentication service returns an abstract `User` reference. However, the concrete object instantiated is either an `Admin`, `QuizCreator`, or `Participant` based on the database role. Calling `user.displayDashboard()` polymorphically executes the subclass's overridden implementation, automatically launching the correct dashboard window without rigid `if-else` type checking.
-
-### Q2: Why is `ResultManager.saveResult()` synchronized?
-> **Answer**: Quiz submissions can originate from two concurrent threads: (1) manual submission triggered by the user on the Swing Event Dispatch Thread (EDT), or (2) automatic timeout submission triggered by the background `QuizTimer` thread when the countdown hits `00:00`. Because both threads update shared statistics (`totalSubmissions`, `percentageSum`, `bestPercentage`), `synchronized` enforces mutual exclusion, preventing race conditions and lost updates.
-
-### Q3: Why is `SwingUtilities.invokeLater()` necessary in `QuizTimer`?
-> **Answer**: Java Swing is single-threaded and not thread-safe. All GUI modifications (updating labels, text, buttons) must occur strictly on the Event Dispatch Thread (EDT). Since `QuizTimer` counts down on a separate worker thread (`QuizTimer-Thread`), it marshals its tick and expiry callbacks onto the EDT queue using `SwingUtilities.invokeLater()`, preventing UI freezing or concurrent rendering artifacts.
-
-### Q4: How do JDBC transactions guarantee data integrity during quiz submission?
-> **Answer**: In `AttemptDAOImpl.submitAttempt()`, an attempt consists of three related tables: `quiz_attempts`, `answers`, and `results`. We invoke `conn.setAutoCommit(false)` to start a database transaction. If all three inserts succeed, `conn.commit()` is called. If an error occurs anywhere (e.g., database constraint failure), the catch block executes `conn.rollback()`, ensuring the database is never left with orphaned attempts or incomplete answers.
-
-### Q5: Why do you use `PreparedStatement` instead of `Statement`?
-> **Answer**: `PreparedStatement` precompiles SQL statements and binds inputs using positional parameters (`?`). This separates query code from user data, neutralizing SQL Injection vulnerabilities. Furthermore, for bulk operations like inserting student answers, `PreparedStatement.addBatch()` and `executeBatch()` optimize performance by minimizing network round-trips.
-
-### Q6: How is password security implemented without external frameworks?
-> **Answer**: In `PasswordUtil.java`, we utilize Java's standard cryptographic API (`java.security.MessageDigest`). Passwords are never stored or transmitted in plain text. When a user registers or updates their password, a SHA-256 digest is generated, converted to a 64-character hexadecimal string, and stored in the MySQL `password` column. Login validation hashes the entered password and compares the hashes.
-
-### Q7: What role does the Generic Repository pattern play in your application?
-> **Answer**: `Repository<T>` in `com.quizplatform.repository` is a generic in-memory repository parameterized with type `T`. It provides reusable CRUD and query operations (`add`, `findById`, `findAll`, `delete`) using an internal `Map<Integer, T>`. It is reused as `Repository<Quiz>`, `Repository<Question>`, and `Repository<Result>`, demonstrating Java Generics and eliminating duplicate collection handling code.
-
-### Q8: How does your Servlet module achieve role-based access control?
-> **Answer**: When a user authenticates via `LoginServlet`, their role string (`ADMIN`, `QUIZ_CREATOR`, `PARTICIPANT`) is stored in the `HttpSession`. In `AdminServlet`, the `requireAdmin()` helper method verifies `session.getAttribute("role")`. If a participant attempts to access `/admin`, the servlet sends `HttpServletResponse.SC_FORBIDDEN` (HTTP 403), protecting administrative endpoints on the web layer.
-
----
-
-## 7. Build & Verification Checklist
-
-- [x] **Maven Compile & Dependency Resolution**: FlatLaf, MySQL Connector/J, Servlet API, JUnit 5, and H2 test database compile cleanly.
-- [x] **Automated Test Suite**: 18 unit and integration tests passing (`mvn test`).
-- [x] **WAR Packaging**: `mvn clean package` generates valid `target/java-quiz-platform.war`.
-- [x] **Swing Look & Feel**: Modern FlatLaf theme initialized with `#172554` Navy / `#3B82F6` Blue design tokens.
-- [x] **Participant Interactive Experience**: Real-time question navigator palette with answered/unanswered color tracking.
-- [x] **Thread Safety**: Multithreaded timer with clean interruption and synchronized in-memory statistics.
+- [x] **Maven Compile & WAR Build**: `mvn clean test package` compiles all 81 main and 10 test classes for Java 17 and builds `target/java-quiz-platform.war`.
+- [x] **Automated Test Suite**: **54/54 tests passing** (`mvn test`) with zero failures or skipped tests.
+- [x] **Desktop Swing Client**: `mvn compile exec:java` launches Scholar Studio 2.0 cleanly across Admin, Creator, and Participant workspaces.
+- [x] **Web Servlet Module**: Deploys cleanly on Apache Tomcat 9 (`javax.servlet` 4.0) serving `/`, `/login`, `/quiz`, `/result`, `/creator`, `/admin`, and `/architecture.html`.

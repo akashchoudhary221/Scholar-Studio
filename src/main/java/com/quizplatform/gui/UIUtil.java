@@ -42,6 +42,8 @@ import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
@@ -741,7 +743,7 @@ public final class UIUtil {
             // Compact accessible control paired with painted circular letter badge
             radio.setPreferredSize(new Dimension(18, 18));
 
-            JPanel badgeSpacer = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0)) {
+            JPanel badgeSpacer = new JPanel(new GridBagLayout()) {
                 @Override
                 protected void paintComponent(Graphics g) {
                     super.paintComponent(g);
@@ -749,7 +751,7 @@ public final class UIUtil {
                     try {
                         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                         int size = 30;
-                        int cx = 22;
+                        int cx = 32;
                         int cy = Math.max(0, (getHeight() - size) / 2);
                         Color circleFill = PRIMARY;
                         Color letterInk = Color.WHITE;
@@ -777,8 +779,13 @@ public final class UIUtil {
                 }
             };
             badgeSpacer.setOpaque(false);
-            badgeSpacer.setPreferredSize(new Dimension(58, 32));
-            badgeSpacer.add(radio);
+            badgeSpacer.setPreferredSize(new Dimension(64, 34));
+            GridBagConstraints radioGbc = new GridBagConstraints();
+            radioGbc.gridx = 0;
+            radioGbc.gridy = 0;
+            radioGbc.anchor = GridBagConstraints.WEST;
+            radioGbc.insets = new Insets(0, 4, 0, 42);
+            badgeSpacer.add(radio, radioGbc);
 
             this.textArea = new JTextArea(text != null ? text : "") {
                 @Override
@@ -798,7 +805,7 @@ public final class UIUtil {
             textArea.setWrapStyleWord(true);
             textArea.setEditable(false);
             textArea.setFocusable(false);
-            textArea.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 0));
+            textArea.setBorder(BorderFactory.createEmptyBorder(7, 0, 5, 0));
             textArea.setCursor(new Cursor(Cursor.HAND_CURSOR));
 
             add(badgeSpacer, BorderLayout.WEST);
