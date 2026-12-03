@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🎓 Scholar Studio 2.0 — Java-Based Online Quiz Platform
+# 🎓 Scholar Studio — Java-Based Online Quiz Platform
 
 *A dual-interface enterprise assessment suite pairing a FlatLaf Java Swing Desktop Client with an Apache Tomcat 9 Servlet Web Portal over a shared Service/DAO & MySQL 8 JDBC core.*
 
