@@ -194,12 +194,12 @@ public class LoginFrame extends JFrame {
         headlineArea.setWrapStyleWord(true);
         headlineArea.setEditable(false);
         headlineArea.setFocusable(false);
-        headlineArea.setBorder(null);
+        headlineArea.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 12));
 
         JTextArea introArea = new JTextArea(subcopy) {
             @Override
             public Dimension getPreferredSize() {
-                int parentW = getParent() != null && getParent().getWidth() > 80 ? getParent().getWidth() - 14 : 265;
+                int parentW = getParent() != null && getParent().getWidth() > 80 ? getParent().getWidth() - 16 : 265;
                 int targetW = Math.max(200, parentW);
                 if (getSize().width != targetW) {
                     setSize(new Dimension(targetW, Short.MAX_VALUE));
@@ -215,7 +215,7 @@ public class LoginFrame extends JFrame {
         introArea.setWrapStyleWord(true);
         introArea.setEditable(false);
         introArea.setFocusable(false);
-        introArea.setBorder(null);
+        introArea.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 14));
 
         cc.gridy = 0;
         cc.insets = new Insets(0, 0, 10, 0);
