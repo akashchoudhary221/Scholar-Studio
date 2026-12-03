@@ -3,185 +3,204 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Online Quiz Platform | Interactive Learning & Assessment Portal</title>
+    <title>Scholar Studio 2.0 | Interactive Online Quiz Platform</title>
     <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 
-<header>
+<header class="public-header">
     <div class="header-container">
         <a href="index.html" class="brand">
-            <span class="brand-icon">⚡</span>
-            <span class="brand-title">QuizPlatform</span>
-            <span class="brand-badge">Learning & Assessment</span>
+            <span class="brand-mark" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
+                    <path d="M6 12v5c3 3 9 3 12 0v-5"/>
+                </svg>
+            </span>
+            <span class="brand-title">Scholar Studio</span>
+            <span class="brand-badge">QuizPlatform 2.0</span>
         </a>
         <nav>
             <a href="index.html" class="active">Home</a>
-            <a href="quiz">Explore Quizzes</a>
+            <a href="architecture.html">Architecture</a>
             <a href="login">Sign In</a>
+            <a href="quiz" class="nav-cta">Get Started</a>
         </nav>
     </div>
 </header>
 
 <main>
-    <!-- Hero Banner -->
-    <section class="card" style="border-left: 4px solid var(--accent); padding: 32px 36px;">
-        <div class="card-header" style="border-bottom: none; margin-bottom: 8px; padding-bottom: 0;">
+    <section class="card card-accent-primary">
+        <div class="hero-split">
             <div>
-                <span style="font-size: 13px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em;">Digital Assessment Solution</span>
-                <h1 style="font-size: 28px; margin-top: 6px; margin-bottom: 8px; color: var(--text);">Master Your Knowledge with Interactive Online Quizzes</h1>
-                <p class="subtitle" style="font-size: 16px; margin-bottom: 0; max-width: 780px;">
-                    Take timed mock tests, challenge yourself across diverse topics, track your performance in real time, and receive personalized feedback from instructors.
+                <span class="hero-kicker-pill">Academic Assessment Suite &bull; Java 17</span>
+                <h1 class="hero-display">Master Java &amp; CS Fundamentals Through Timed Assessments</h1>
+                <p class="subtitle">
+                    Practice under realistic countdown timers, inspect instant answer explanations, manage approved faculty question banks, and track performance trends across Desktop Swing and Servlet Web.
                 </p>
-            </div>
-        </div>
 
-        <div style="margin: 20px 0 16px; display: flex; gap: 12px; flex-wrap: wrap;">
-            <a class="button" href="quiz" style="margin-top: 0; padding: 11px 22px; font-size: 15px;">🚀 Explore Available Quizzes</a>
-            <a class="button secondary" href="login" style="margin-top: 0; padding: 11px 22px; font-size: 15px;">🔐 Sign In to Portal</a>
-        </div>
+                <div class="form-actions">
+                    <a class="button" href="quiz">Explore Quizzes &rarr;</a>
+                    <a class="button secondary" href="login">Sign In to Portal</a>
+                </div>
 
-        <!-- Platform Metric Cards -->
-        <div class="stats" style="margin-top: 24px; margin-bottom: 0;">
-            <div class="stat">
-                <p class="stat-label">Assessment Mode</p>
-                <span class="stat-num" style="font-size: 22px;">⏱️ Timed Tests</span>
-                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">Live countdown & auto-submission</p>
+                <div class="hero-stat-strip">
+                    <span class="hero-stat-chip">100% JDBC + Servlet 4.0</span>
+                    <span class="hero-stat-chip">UUID Token Idempotency</span>
+                    <span class="hero-stat-chip">MySQL 8 ACID Persistence</span>
+                </div>
             </div>
-            <div class="stat success">
-                <p class="stat-label">Question Bank</p>
-                <span class="stat-num" style="font-size: 22px;">❓ Curated MCQs</span>
-                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">Options A-D with explanations</p>
-            </div>
-            <div class="stat warning">
-                <p class="stat-label">Evaluation</p>
-                <span class="stat-num" style="font-size: 22px;">📊 Instant Scoring</span>
-                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">Detailed breakdown & analytics</p>
-            </div>
-            <div class="stat">
-                <p class="stat-label">Mentorship</p>
-                <span class="stat-num" style="font-size: 22px;">💬 Faculty Review</span>
-                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">Personalized educator feedback</p>
+
+            <div class="mock-preview-card">
+                <div class="mock-preview-top">
+                    <span class="badge badge-pending">Q1 &bull; Core Java OOP</span>
+                    <span class="mock-timer-pill">&#9201; 09:42</span>
+                </div>
+                <div class="mock-inner-question">
+                    <p style="font-size:14px; font-weight:700; color:var(--text); margin-bottom:10px;">
+                        Which keyword allows a Java class to inherit fields and methods from a superclass?
+                    </p>
+                    <div class="mock-option" onclick="selectMock(this)">
+                        <span class="mock-letter">A</span><span>implements</span>
+                    </div>
+                    <div class="mock-option correct" onclick="selectMock(this)">
+                        <span class="mock-letter">B</span><span>extends</span>
+                    </div>
+                    <div class="mock-option" onclick="selectMock(this)">
+                        <span class="mock-letter">C</span><span>inherits</span>
+                    </div>
+                    <div class="mock-option" onclick="selectMock(this)">
+                        <span class="mock-letter">D</span><span>super</span>
+                    </div>
+                    <p id="mockNote" style="margin-top:10px; font-size:12px; color:var(--success-text); font-weight:600;">
+                        Verified Key: Option (B) extends — click any choice to preview interactive selection.
+                    </p>
+                </div>
             </div>
         </div>
     </section>
 
-    <!-- Key Platform Capabilities -->
-    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; margin-bottom: 24px;">
-        <section class="card" style="margin-bottom: 0;">
-            <div style="font-size: 28px; margin-bottom: 10px;">⏱️</div>
-            <h3 style="font-size: 18px; margin-bottom: 6px;">Timed Assessments</h3>
-            <p style="font-size: 14px; color: var(--text-muted); line-height: 1.5;">
-                Simulate real exam pressure with dynamic timers. Keep an eye on remaining seconds, navigate between questions seamlessly, and submit whenever you're ready.
+    <div class="grid-3">
+        <section class="card feature-tile indigo">
+            <span class="eyebrow" style="color:var(--admin);">Administrator</span>
+            <h3>Admin Governance</h3>
+            <p class="subtitle">
+                Audit creator-submitted quizzes, assign role permissions safely, configure global pass thresholds &amp; timers, and inspect platform reports.
             </p>
         </section>
-
-        <section class="card" style="margin-bottom: 0;">
-            <div style="font-size: 28px; margin-bottom: 10px;">📈</div>
-            <h3 style="font-size: 18px; margin-bottom: 6px;">Instant Performance Reports</h3>
-            <p style="font-size: 14px; color: var(--text-muted); line-height: 1.5;">
-                Get immediate scores, accuracy percentages, pass/fail status, and question-by-question review of your chosen answers versus the correct keys.
+        <section class="card feature-tile teal">
+            <span class="eyebrow" style="color:var(--creator);">Faculty</span>
+            <h3>Creator Studio</h3>
+            <p class="subtitle">
+                Build draft assessments, author A&ndash;D question banks with explanations, submit for administrator review, and write mentor feedback.
             </p>
         </section>
-
-        <section class="card" style="margin-bottom: 0;">
-            <div style="font-size: 28px; margin-bottom: 10px;">✍️</div>
-            <h3 style="font-size: 18px; margin-bottom: 6px;">Creator Authoring Studio</h3>
-            <p style="font-size: 14px; color: var(--text-muted); line-height: 1.5;">
-                Educators and creators can create quizzes, author four-choice questions with marks and explanations, submit for approval, and monitor student test results.
-            </p>
-        </section>
-
-        <section class="card" style="margin-bottom: 0;">
-            <div style="font-size: 28px; margin-bottom: 10px;">🛡️</div>
-            <h3 style="font-size: 18px; margin-bottom: 6px;">Admin & Quality Control</h3>
-            <p style="font-size: 14px; color: var(--text-muted); line-height: 1.5;">
-                Administrators oversee platform integrity by approving or rejecting submitted quizzes, managing user accounts and roles, and inspecting system activity reports.
+        <section class="card feature-tile">
+            <span class="eyebrow" style="color:var(--accent);">Participant</span>
+            <h3>Timed Participant Arena</h3>
+            <p class="subtitle">
+                Attempt approved quizzes with sticky countdown timers, question jump pills, instant scorecard breakdowns, and answer rationales.
             </p>
         </section>
     </div>
 
-    <!-- How It Works Section -->
     <section class="card">
-        <h3 style="font-size: 20px; margin-bottom: 4px;">🚀 How It Works</h3>
-        <p class="subtitle" style="margin-bottom: 20px;">A seamless 3-step process to test, learn, and excel</p>
+        <div class="section-header">
+            <div class="section-header-left">
+                <span class="step-badge">01</span>
+                <div>
+                    <h2>Assessment Workflow</h2>
+                    <p class="subtitle">Three structured stages from catalog discovery to evaluation review</p>
+                </div>
+            </div>
+            <div class="section-header-actions">
+                <a class="button secondary small" href="architecture.html">View System Architecture</a>
+            </div>
+        </div>
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px;">
-            <div style="background: var(--bg); padding: 18px; border-radius: var(--radius-sm); border-left: 3px solid var(--accent);">
-                <div style="font-weight: 700; color: var(--accent); margin-bottom: 6px;">Step 1: Choose a Quiz</div>
-                <p style="font-size: 14px; color: var(--text-muted); margin: 0;">
-                    Browse the catalog of approved quizzes across various topics and difficulty levels.
-                </p>
+        <div class="grid-3">
+            <div class="workflow-step">
+                <h4>1. Choose an Approved Quiz</h4>
+                <p>Browse live quizzes verified by administrators, complete with duration, question count, and total marks.</p>
             </div>
-            <div style="background: var(--bg); padding: 18px; border-radius: var(--radius-sm); border-left: 3px solid var(--warning);">
-                <div style="font-weight: 700; color: var(--warning); margin-bottom: 6px;">Step 2: Attempt the Test</div>
-                <p style="font-size: 14px; color: var(--text-muted); margin: 0;">
-                    Answer questions before the countdown timer runs out. Questions auto-submit if time expires.
-                </p>
+            <div class="workflow-step amber">
+                <h4>2. Complete &amp; Submit Safely</h4>
+                <p>Answer A&ndash;D options before the countdown expires; UUID submission tokens prevent duplicate submissions.</p>
             </div>
-            <div style="background: var(--bg); padding: 18px; border-radius: var(--radius-sm); border-left: 3px solid var(--success);">
-                <div style="font-weight: 700; color: var(--success); margin-bottom: 6px;">Step 3: Review & Grow</div>
-                <p style="font-size: 14px; color: var(--text-muted); margin: 0;">
-                    Analyze correct answers, study detailed question explanations, and read mentor feedback.
-                </p>
+            <div class="workflow-step green">
+                <h4>3. Review Explanations</h4>
+                <p>Inspect immediate pass/fail status, question-by-question answer keys, and instructor feedback comments.</p>
             </div>
         </div>
     </section>
 
-    <!-- Demo Access Section -->
     <section class="card">
-        <div class="card-header">
-            <div>
-                <h3>🔑 Instant Demo Access</h3>
-                <p class="subtitle" style="margin-bottom: 0;">Test the platform right away using any of the pre-configured accounts below</p>
+        <div class="section-header">
+            <div class="section-header-left">
+                <span class="step-badge">02</span>
+                <div>
+                    <h2>Demo Evaluator Accounts</h2>
+                    <p class="subtitle">Sign in via the Web Portal or Swing Desktop client using any role below</p>
+                </div>
             </div>
-            <div>
-                <a class="button" href="login" style="margin-top: 0;">Go to Sign In &rarr;</a>
+            <div class="section-header-actions">
+                <a class="button" href="login">Sign In Now</a>
             </div>
         </div>
 
-        <table>
-            <thead>
-                <tr>
-                    <th>Role</th>
-                    <th>Email Address</th>
-                    <th>Password</th>
-                    <th>Capabilities & Access</th>
-                </tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <td><span class="badge badge-approved">PARTICIPANT</span></td>
-                    <td><b>student@quiz.com</b></td>
-                    <td><code>student123</code></td>
-                    <td>Browse approved quizzes, take timed assessments, view score reports, review faculty feedback</td>
-                </tr>
-                <tr>
-                    <td><span class="badge badge-pending">QUIZ CREATOR</span></td>
-                    <td><b>creator@quiz.com</b></td>
-                    <td><code>creator123</code></td>
-                    <td>Create quizzes, author questions (A-D options), set duration, inspect student scores, submit for approval</td>
-                </tr>
-                <tr>
-                    <td><span class="badge badge-rejected">ADMIN</span></td>
-                    <td><b>admin@quiz.com</b></td>
-                    <td><code>admin123</code></td>
-                    <td>User management (CRUD & roles), review & approve/reject quizzes, system settings, activity reports</td>
-                </tr>
-            </tbody>
-        </table>
-
-        <div style="margin-top: 20px; display: flex; gap: 12px; flex-wrap: wrap;">
-            <a class="button" href="login">Sign In with Demo Account</a>
-            <a class="button secondary" href="quiz">Browse Available Quizzes</a>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Role</th>
+                        <th>Email Address</th>
+                        <th>Password</th>
+                        <th>Capabilities</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><span class="badge badge-participant">PARTICIPANT</span></td>
+                        <td><strong>student@quiz.com</strong></td>
+                        <td class="mono">student123</td>
+                        <td>Browse approved quizzes, take timed evaluations, view score reports and faculty feedback.</td>
+                    </tr>
+                    <tr>
+                        <td><span class="badge badge-creator">QUIZ CREATOR</span></td>
+                        <td><strong>creator@quiz.com</strong></td>
+                        <td class="mono">creator123</td>
+                        <td>Create quizzes, author A&ndash;D questions, submit for review, inspect student results, and send feedback.</td>
+                    </tr>
+                    <tr>
+                        <td><span class="badge badge-admin">ADMIN</span></td>
+                        <td><strong>admin@quiz.com</strong></td>
+                        <td class="mono">admin123</td>
+                        <td>Manage user accounts and roles, approve/reject submitted quizzes, configure global settings, view reports.</td>
+                    </tr>
+                </tbody>
+            </table>
         </div>
     </section>
 </main>
 
 <footer>
-    <p>QuizPlatform &bull; Interactive Online Learning & Assessment Portal</p>
-    <p style="margin-top: 4px; font-size: 12px; color: #94a3b8;">Empowering students and educators through real-time digital evaluations.</p>
+    <p>QuizPlatform &bull; Scholar Studio 2.0 &bull; Java 17, Servlets, JDBC &amp; MySQL 8</p>
 </footer>
+
+<script>
+function selectMock(el) {
+    var options = document.querySelectorAll('.mock-option');
+    options.forEach(function(item) { item.classList.remove('correct'); });
+    el.classList.add('correct');
+    var note = document.getElementById('mockNote');
+    if (note) {
+        var letter = el.querySelector('.mock-letter').textContent;
+        note.textContent = letter === 'B'
+            ? 'Correct! Option (B) extends — subclasses inherit via extends in Java.'
+            : 'Selected Option (' + letter + '). Correct answer in Java OOP is (B) extends.';
+    }
+}
+</script>
 
 </body>
 </html>

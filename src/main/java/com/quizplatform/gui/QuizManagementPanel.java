@@ -1,14 +1,18 @@
 package com.quizplatform.gui;
 
 import com.quizplatform.exception.DatabaseException;
+import com.quizplatform.exception.InvalidQuizException;
 import com.quizplatform.exception.QuizNotFoundException;
 import com.quizplatform.model.Option;
 import com.quizplatform.model.Question;
 import com.quizplatform.model.Quiz;
 import com.quizplatform.model.QuizStatus;
+import com.quizplatform.model.Role;
 import com.quizplatform.service.QuizService;
 
 import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
@@ -18,20 +22,22 @@ import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.JTextArea;
 import javax.swing.SwingConstants;
-import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableColumnModel;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
-import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
-import java.awt.Font;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.Insets;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Admin screen: Quiz approval workflow.
- * Inspect submitted quizzes, review questions and options, and approve or reject.
+ * Scholar Studio Admin screen: Quiz approval workflow.
+ * Inspect submitted quizzes, review structured question cards, and approve or reject.
  */
 public class QuizManagementPanel extends JPanel {
 
@@ -40,88 +46,280 @@ public class QuizManagementPanel extends JPanel {
     private final JComboBox<String> statusFilterCombo = new JComboBox<>(new String[]{
             "ALL STATUSES", "PENDING_APPROVAL", "APPROVED", "REJECTED", "DRAFT"
     });
+    private final JPanel countBadgeSlot = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
 
     private final DefaultTableModel tableModel = UIUtil.emptyModel(
-            "ID", "Title", "Faculty Creator", "Duration", "Marks", "Approval Status", "Questions");
+            "ID", "Quiz Title", "Duration", "Marks", "Status");
     private final JTable table = UIUtil.readOnlyTable(tableModel);
+    private final CardLayout catalogLayout = new CardLayout();
+    private final JPanel catalogContainer = new JPanel(catalogLayout);
+
+    // ---- Inspector panel ----
+    private final CardLayout inspectorLayout = new CardLayout();
+    private final JPanel inspectorContainer = new JPanel(inspectorLayout);
+    private final JPanel inspectorBadgeSlot = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    private final JTextArea inspectorTitleArea = createWrappedArea(true);
+    private final JTextArea inspectorDescArea = createWrappedArea(false);
+    private final JLabel inspectorAuthorValue = new JLabel("-");
+    private final JLabel inspectorDurationValue = new JLabel("-");
+    private final JLabel inspectorMarksValue = new JLabel("-");
+    private final JLabel inspectorQuestionsValue = new JLabel("-");
+
+    private final JButton inspectBtn = UIUtil.withIcon(
+            UIUtil.secondaryButton("Inspect Questions"), UIUtil.IconType.QUESTIONS, 14, UIUtil.TEXT);
+    private final JButton approveBtn = UIUtil.withIcon(
+            UIUtil.successButton("Approve Quiz"), UIUtil.IconType.CHECK, 14, Color.WHITE);
+    private final JButton rejectBtn = UIUtil.withIcon(
+            UIUtil.dangerButton("Reject Quiz"), UIUtil.IconType.CLOSE, 13, Color.WHITE);
 
     private List<Quiz> allQuizzes = new ArrayList<>();
     private List<Quiz> filteredQuizzes = new ArrayList<>();
 
     public QuizManagementPanel() {
-        setLayout(new BorderLayout(0, 14));
+        setLayout(new BorderLayout(0, UIUtil.SPACE_MD));
         setBackground(UIUtil.BACKGROUND);
-        setBorder(BorderFactory.createEmptyBorder(18, 20, 18, 20));
+        setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_XL, UIUtil.SPACE_MD, UIUtil.SPACE_XL));
 
-        add(buildHeader(), BorderLayout.NORTH);
-        add(new JScrollPane(table), BorderLayout.CENTER);
-        add(buildButtons(), BorderLayout.SOUTH);
+        add(buildHeaderSurface(), BorderLayout.NORTH);
+        add(buildMasterDetailSplit(), BorderLayout.CENTER);
+        add(buildActionBar(), BorderLayout.SOUTH);
 
         statusFilterCombo.addActionListener(e -> applyFilter());
-        configureTableRenderer();
+        table.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                updateInspector();
+            }
+        });
+
+        configureTable();
         refreshTable();
     }
 
-    private JPanel buildHeader() {
-        JPanel header = new JPanel(new BorderLayout(14, 0));
-        header.setBackground(UIUtil.BACKGROUND);
+    private JPanel buildHeaderSurface() {
+        UIUtil.RoundedCardPanel surface = new UIUtil.RoundedCardPanel(new BorderLayout(0, UIUtil.SPACE_MD));
+        surface.setAccent(UIUtil.ADMIN_INDIGO, UIUtil.AccentPosition.LEFT);
+        surface.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_XL, UIUtil.SPACE_MD, UIUtil.SPACE_XL));
 
-        JPanel titles = new JPanel(new BorderLayout(0, 2));
-        titles.setBackground(UIUtil.BACKGROUND);
-        titles.add(UIUtil.heading("Submitted Quizzes - Approval Workflow"), BorderLayout.NORTH);
-        titles.add(UIUtil.mutedLabel("Review submitted quizzes from faculty authors and approve for participant availability"), BorderLayout.SOUTH);
-        header.add(titles, BorderLayout.WEST);
+        countBadgeSlot.setOpaque(false);
+        surface.add(UIUtil.numberedSectionHeader(
+                "01",
+                "Quiz Content Approval Queue",
+                "Review quizzes submitted by faculty creators before publishing to participants",
+                countBadgeSlot), BorderLayout.NORTH);
 
-        JPanel filterWrap = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        filterWrap.setBackground(UIUtil.BACKGROUND);
-        JLabel filterLabel = new JLabel("Filter Status:");
-        filterLabel.setFont(UIUtil.normalFont());
-        filterLabel.setForeground(UIUtil.TEXT_MUTED);
-        statusFilterCombo.setFont(UIUtil.normalFont());
-        statusFilterCombo.setPreferredSize(new Dimension(180, 32));
-        filterWrap.add(filterLabel);
-        filterWrap.add(statusFilterCombo);
-        header.add(filterWrap, BorderLayout.EAST);
+        JPanel toolbar = new JPanel(new BorderLayout(UIUtil.SPACE_SM, 0));
+        toolbar.setOpaque(false);
 
-        return header;
+        JPanel leftFilter = new JPanel(new FlowLayout(FlowLayout.LEFT, UIUtil.SPACE_SM, 0));
+        leftFilter.setOpaque(false);
+        JLabel filterLbl = UIUtil.fieldLabel("Filter Status:");
+        UIUtil.styleCombo(statusFilterCombo);
+        statusFilterCombo.setPreferredSize(new Dimension(210, UIUtil.INPUT_HEIGHT));
+        leftFilter.add(filterLbl);
+        leftFilter.add(statusFilterCombo);
+
+        JButton refreshBtn = UIUtil.withIcon(
+                UIUtil.compactSecondaryButton("Refresh Queue"), UIUtil.IconType.REFRESH, 13, UIUtil.TEXT);
+        refreshBtn.addActionListener(e -> refreshTable());
+
+        toolbar.add(leftFilter, BorderLayout.WEST);
+        toolbar.add(refreshBtn, BorderLayout.EAST);
+        surface.add(toolbar, BorderLayout.SOUTH);
+        return surface;
     }
 
-    private JPanel buildButtons() {
-        JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
-        panel.setBackground(UIUtil.BACKGROUND);
+    private JPanel buildMasterDetailSplit() {
+        JPanel split = new JPanel(new GridBagLayout());
+        split.setBackground(UIUtil.BACKGROUND);
 
-        JButton view = UIUtil.secondaryButton("🔍 Inspect Details");
-        JButton approve = UIUtil.successButton("✔ Approve Quiz");
-        JButton reject = UIUtil.dangerButton("✖ Reject Quiz");
-        JButton refresh = UIUtil.secondaryButton("Refresh");
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridy = 0;
+        gc.fill = GridBagConstraints.BOTH;
+        gc.weighty = 1.0;
 
-        view.addActionListener(e -> viewDetails());
-        approve.addActionListener(e -> changeStatus(true));
-        reject.addActionListener(e -> changeStatus(false));
-        refresh.addActionListener(e -> refreshTable());
+        gc.gridx = 0;
+        gc.weightx = 0.58;
+        gc.insets = new Insets(0, 0, 0, UIUtil.SPACE_MD);
+        split.add(buildCatalogCard(), gc);
 
-        panel.add(view);
-        panel.add(approve);
-        panel.add(reject);
-        panel.add(refresh);
-        return panel;
+        gc.gridx = 1;
+        gc.weightx = 0.42;
+        gc.insets = new Insets(0, 0, 0, 0);
+        split.add(buildInspectorCard(), gc);
+
+        return split;
     }
 
-    private void configureTableRenderer() {
-        table.getColumnModel().getColumn(5).setCellRenderer(new DefaultTableCellRenderer() {
-            @Override
-            public Component getTableCellRendererComponent(JTable table, Object value,
-                                                           boolean isSelected, boolean hasFocus,
-                                                           int row, int column) {
-                String text = value != null ? value.toString() : "";
-                JLabel badge = UIUtil.statusBadge(text);
-                badge.setHorizontalAlignment(SwingConstants.CENTER);
-                JPanel p = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 4));
-                p.setBackground(isSelected ? UIUtil.SELECTED_ROW : (row % 2 == 0 ? Color.WHITE : new Color(0xF8, 0xFA, 0xFC)));
-                p.add(badge);
-                return p;
-            }
-        });
+    private JPanel buildCatalogCard() {
+        UIUtil.RoundedCardPanel card = new UIUtil.RoundedCardPanel(new BorderLayout(0, UIUtil.SPACE_SM));
+        card.setMinimumSize(new Dimension(0, 0));
+        card.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_LG, UIUtil.SPACE_MD, UIUtil.SPACE_LG));
+
+        card.add(UIUtil.sectionHeader("Submitted Quiz Registry", "Select a quiz to review specification and questions"), BorderLayout.NORTH);
+
+        JScrollPane scroll = UIUtil.scroll(table);
+
+        JPanel empty = UIUtil.emptyState(
+                UIUtil.vectorIcon(UIUtil.IconType.APPROVAL, 30, UIUtil.TEXT_SUBTLE),
+                "No Quizzes in Filter",
+                "Try choosing 'ALL STATUSES' or waiting for creator submissions.");
+
+        catalogContainer.setOpaque(false);
+        catalogContainer.add(scroll, "table");
+        catalogContainer.add(empty, "empty");
+        catalogLayout.show(catalogContainer, "table");
+
+        card.add(catalogContainer, BorderLayout.CENTER);
+        return card;
+    }
+
+    private JPanel buildInspectorCard() {
+        UIUtil.RoundedCardPanel card = new UIUtil.RoundedCardPanel(new BorderLayout(0, UIUtil.SPACE_SM));
+        card.setMinimumSize(new Dimension(0, 0));
+        card.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_LG, UIUtil.SPACE_MD, UIUtil.SPACE_LG));
+
+        card.add(UIUtil.numberedSectionHeader("02", "Quiz Briefing", "Metadata & readiness check", null), BorderLayout.NORTH);
+
+        JPanel emptyState = UIUtil.emptyState(
+                UIUtil.vectorIcon(UIUtil.IconType.QUIZ, 28, UIUtil.TEXT_MUTED),
+                "No Quiz Selected",
+                "Click a quiz row on the left to inspect its details.");
+
+        JPanel detailContent = new UIUtil.ViewportWidthPanel();
+        detailContent.setLayout(new GridBagLayout());
+        detailContent.setBackground(UIUtil.SURFACE);
+
+        GridBagConstraints dc = new GridBagConstraints();
+        dc.gridx = 0;
+        dc.weightx = 1.0;
+        dc.fill = GridBagConstraints.HORIZONTAL;
+        dc.anchor = GridBagConstraints.NORTHWEST;
+
+        inspectorBadgeSlot.setOpaque(false);
+        dc.gridy = 0;
+        dc.insets = new Insets(0, 0, UIUtil.SPACE_SM, 0);
+        detailContent.add(inspectorBadgeSlot, dc);
+
+        dc.gridy = 1;
+        dc.insets = new Insets(0, 0, UIUtil.SPACE_XS, 0);
+        detailContent.add(inspectorTitleArea, dc);
+
+        dc.gridy = 2;
+        dc.insets = new Insets(0, 0, UIUtil.SPACE_MD, 0);
+        detailContent.add(inspectorDescArea, dc);
+
+        JPanel metaBox = new JPanel(new GridBagLayout());
+        metaBox.setBackground(UIUtil.SURFACE_ELEVATED);
+        metaBox.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
+                BorderFactory.createEmptyBorder(UIUtil.SPACE_SM, UIUtil.SPACE_MD, UIUtil.SPACE_SM, UIUtil.SPACE_MD)));
+        addMetaRow(metaBox, 0, "FACULTY AUTHOR", inspectorAuthorValue, true);
+        addMetaRow(metaBox, 1, "DURATION LIMIT", inspectorDurationValue, true);
+        addMetaRow(metaBox, 2, "TOTAL MARKS", inspectorMarksValue, true);
+        addMetaRow(metaBox, 3, "QUESTION COUNT", inspectorQuestionsValue, false);
+
+        dc.gridy = 3;
+        dc.insets = new Insets(0, 0, 0, 0);
+        detailContent.add(metaBox, dc);
+
+        JScrollPane detailScroll = UIUtil.verticalScroll(detailContent);
+        detailScroll.getViewport().setBackground(UIUtil.SURFACE);
+
+        inspectorContainer.setBackground(UIUtil.SURFACE);
+        inspectorContainer.add(emptyState, "empty");
+        inspectorContainer.add(detailScroll, "detail");
+        inspectorLayout.show(inspectorContainer, "empty");
+
+        card.add(inspectorContainer, BorderLayout.CENTER);
+        return card;
+    }
+
+    private void addMetaRow(JPanel box, int row, String label, JLabel valueLbl, boolean divider) {
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridx = 0;
+        gc.gridy = row;
+        gc.weightx = 1.0;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.insets = new Insets(0, 0, divider ? 6 : 0, 0);
+
+        JPanel rowPanel = new JPanel(new BorderLayout());
+        rowPanel.setBackground(UIUtil.SURFACE_ELEVATED);
+        rowPanel.setBorder(divider
+                ? BorderFactory.createCompoundBorder(
+                        BorderFactory.createMatteBorder(0, 0, 1, 0, UIUtil.BORDER),
+                        BorderFactory.createEmptyBorder(0, 0, 4, 0))
+                : BorderFactory.createEmptyBorder(0, 0, 0, 0));
+
+        JLabel key = new JLabel(label);
+        key.setFont(UIUtil.smallBoldFont());
+        key.setForeground(UIUtil.TEXT_MUTED);
+
+        valueLbl.setFont(UIUtil.labelFont());
+        valueLbl.setForeground(UIUtil.TEXT);
+        valueLbl.setHorizontalAlignment(SwingConstants.RIGHT);
+
+        rowPanel.add(key, BorderLayout.WEST);
+        rowPanel.add(valueLbl, BorderLayout.EAST);
+        box.add(rowPanel, gc);
+    }
+
+    private static JTextArea createWrappedArea(boolean title) {
+        JTextArea area = new JTextArea();
+        area.setEditable(false);
+        area.setFocusable(false);
+        area.setLineWrap(true);
+        area.setWrapStyleWord(true);
+        area.setOpaque(false);
+        area.setBorder(null);
+        area.setFont(title ? UIUtil.subTitleFont() : UIUtil.normalFont());
+        area.setForeground(title ? UIUtil.TEXT : UIUtil.TEXT_MUTED);
+        return area;
+    }
+
+    private JPanel buildActionBar() {
+        JPanel bar = new JPanel(new BorderLayout(UIUtil.SPACE_MD, 0));
+        bar.setBackground(UIUtil.SURFACE);
+        bar.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
+                BorderFactory.createEmptyBorder(
+                        UIUtil.SPACE_SM, UIUtil.SPACE_LG, UIUtil.SPACE_SM, UIUtil.SPACE_LG)));
+
+        JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, UIUtil.SPACE_SM, 0));
+        left.setBackground(UIUtil.SURFACE);
+        inspectBtn.addActionListener(e -> viewDetails());
+        approveBtn.addActionListener(e -> changeStatus(true));
+        rejectBtn.addActionListener(e -> changeStatus(false));
+
+        left.add(inspectBtn);
+        left.add(approveBtn);
+        left.add(rejectBtn);
+
+        bar.add(left, BorderLayout.WEST);
+        return bar;
+    }
+
+    private void configureTable() {
+        table.setRowHeight(36);
+        TableColumnModel cols = table.getColumnModel();
+        cols.getColumn(0).setPreferredWidth(46);
+        cols.getColumn(0).setMaxWidth(56);
+        cols.getColumn(0).setCellRenderer(UIUtil.monoCellRenderer());
+
+        cols.getColumn(1).setPreferredWidth(210);
+
+        cols.getColumn(2).setPreferredWidth(72);
+        cols.getColumn(2).setCellRenderer(UIUtil.centeredCellRenderer());
+
+        cols.getColumn(3).setPreferredWidth(62);
+        cols.getColumn(3).setCellRenderer(UIUtil.centeredCellRenderer());
+
+        cols.getColumn(4).setPreferredWidth(134);
+        cols.getColumn(4).setMinWidth(124);
+        cols.getColumn(4).setCellRenderer(UIUtil.statusBadgeRenderer());
     }
 
     public void refreshTable() {
@@ -142,21 +340,59 @@ public class QuizManagementPanel extends JPanel {
 
         tableModel.setRowCount(0);
         for (Quiz quiz : filteredQuizzes) {
-            int qCount = 0;
-            try {
-                qCount = quizService.countQuestionsByQuiz(quiz.getId());
-            } catch (DatabaseException ignored) {
-            }
             tableModel.addRow(new Object[]{
-                    quiz.getId(),
+                    "#" + quiz.getId(),
                     quiz.getTitle(),
-                    quiz.getCreatorName() == null ? "Faculty" : quiz.getCreatorName(),
-                    quiz.getDurationMinutes() + " mins",
+                    quiz.getDurationMinutes() + " min",
                     quiz.getTotalMarks() + " pts",
-                    quiz.getStatus().name(),
-                    qCount + " question(s)"
+                    quiz.getStatus() == null ? "Draft" : quiz.getStatus().getLabel()
             });
         }
+
+        countBadgeSlot.removeAll();
+        countBadgeSlot.add(UIUtil.badge(filteredQuizzes.size() + " Quizzes", UIUtil.ACCENT_SOFT, UIUtil.PRIMARY));
+        countBadgeSlot.revalidate();
+        countBadgeSlot.repaint();
+
+        catalogLayout.show(catalogContainer, filteredQuizzes.isEmpty() ? "empty" : "table");
+        updateInspector();
+    }
+
+    private void updateInspector() {
+        int row = table.getSelectedRow();
+        if (row < 0 || row >= filteredQuizzes.size()) {
+            inspectorLayout.show(inspectorContainer, "empty");
+            inspectBtn.setEnabled(false);
+            approveBtn.setEnabled(false);
+            rejectBtn.setEnabled(false);
+            return;
+        }
+        Quiz quiz = filteredQuizzes.get(row);
+        inspectorBadgeSlot.removeAll();
+        inspectorBadgeSlot.add(UIUtil.statusBadge(quiz.getStatus().name()));
+        inspectorBadgeSlot.revalidate();
+        inspectorBadgeSlot.repaint();
+
+        inspectorTitleArea.setText(quiz.getTitle());
+        String desc = quiz.getDescription();
+        inspectorDescArea.setText(desc == null || desc.isBlank() ? "No description provided." : desc);
+        inspectorAuthorValue.setText(quiz.getCreatorName() == null ? "Faculty" : quiz.getCreatorName());
+        inspectorDurationValue.setText(quiz.getDurationMinutes() + " minutes");
+        inspectorMarksValue.setText(quiz.getTotalMarks() + " marks");
+
+        int qCount = 0;
+        try {
+            qCount = quizService.countQuestionsByQuiz(quiz.getId());
+        } catch (DatabaseException ignored) {
+        }
+        inspectorQuestionsValue.setText(qCount + (qCount == 1 ? " question" : " questions"));
+        inspectorQuestionsValue.setForeground(qCount == 0 ? UIUtil.DANGER_TEXT : UIUtil.TEXT);
+
+        inspectBtn.setEnabled(true);
+        approveBtn.setEnabled(quiz.getStatus() != QuizStatus.APPROVED);
+        rejectBtn.setEnabled(quiz.getStatus() != QuizStatus.REJECTED);
+
+        inspectorLayout.show(inspectorContainer, "detail");
     }
 
     private Quiz selectedQuiz() {
@@ -176,42 +412,81 @@ public class QuizManagementPanel extends JPanel {
         }
         try {
             Quiz full = quizService.getQuizWithQuestions(quiz.getId());
-            StringBuilder sb = new StringBuilder();
-            sb.append("QUIZ SPECIFICATION & QUESTION BANK\n");
-            sb.append("=====================================================\n");
-            sb.append("Quiz Title       : ").append(full.getTitle()).append('\n');
-            sb.append("Description      : ").append(full.getDescription()).append('\n');
-            sb.append("Author / Creator : ").append(full.getCreatorName()).append('\n');
-            sb.append("Duration         : ").append(full.getDurationMinutes()).append(" minutes\n");
-            sb.append("Total Marks      : ").append(full.getTotalMarks()).append('\n');
-            sb.append("Current Status   : ").append(full.getStatus().name()).append("\n\n");
-            sb.append("QUESTIONS (").append(full.getQuestions().size()).append(")\n");
-            sb.append("-----------------------------------------------------\n");
+            JPanel listPanel = new UIUtil.ViewportWidthPanel();
+            listPanel.setLayout(new BoxLayout(listPanel, BoxLayout.Y_AXIS));
+            listPanel.setBackground(UIUtil.BACKGROUND);
 
-            int number = 1;
-            for (Question question : full.getQuestions()) {
-                sb.append("Q").append(number++).append(": ").append(question.getText())
-                        .append("  [").append(question.getMarks()).append(" mark(s)]\n");
-                for (Option option : question.getOptions()) {
-                    sb.append("   (").append(option.getLetter()).append(") ")
-                            .append(option.getOptionText())
-                            .append(option.isCorrect() ? "   <== [CORRECT ANSWER]" : "")
-                            .append('\n');
+            if (full.getQuestions().isEmpty()) {
+                listPanel.add(UIUtil.emptyState("No Questions Authored",
+                        "This quiz currently has 0 questions and cannot be approved yet."));
+            } else {
+                int num = 1;
+                for (Question q : full.getQuestions()) {
+                    JPanel qCard = new JPanel(new BorderLayout(0, UIUtil.SPACE_SM));
+                    qCard.setBackground(UIUtil.SURFACE);
+                    qCard.setBorder(BorderFactory.createCompoundBorder(
+                            BorderFactory.createLineBorder(UIUtil.BORDER, 1),
+                            BorderFactory.createEmptyBorder(UIUtil.SPACE_MD, UIUtil.SPACE_LG, UIUtil.SPACE_MD, UIUtil.SPACE_LG)));
+
+                    JPanel top = new JPanel(new BorderLayout());
+                    top.setBackground(UIUtil.SURFACE);
+                    JLabel qHeader = new JLabel("Question " + num++);
+                    qHeader.setFont(UIUtil.headingFont());
+                    qHeader.setForeground(UIUtil.PRIMARY);
+                    top.add(qHeader, BorderLayout.WEST);
+                    top.add(UIUtil.badge(q.getMarks() + " Marks", UIUtil.ACCENT_SOFT, UIUtil.ACCENT), BorderLayout.EAST);
+                    qCard.add(top, BorderLayout.NORTH);
+
+                    JPanel body = new JPanel();
+                    body.setLayout(new BoxLayout(body, BoxLayout.Y_AXIS));
+                    body.setBackground(UIUtil.SURFACE);
+
+                    JTextArea qText = createWrappedArea(false);
+                    qText.setText(q.getText());
+                    qText.setForeground(UIUtil.TEXT);
+                    qText.setAlignmentX(LEFT_ALIGNMENT);
+                    body.add(qText);
+                    body.add(Box.createVerticalStrut(UIUtil.SPACE_SM));
+
+                    for (Option opt : q.getOptions()) {
+                        JPanel optRow = new JPanel(new BorderLayout(UIUtil.SPACE_SM, 0));
+                        optRow.setBackground(opt.isCorrect() ? UIUtil.SUCCESS_LIGHT : UIUtil.SURFACE_ELEVATED);
+                        optRow.setBorder(BorderFactory.createCompoundBorder(
+                                BorderFactory.createLineBorder(opt.isCorrect() ? UIUtil.SUCCESS : UIUtil.BORDER, 1),
+                                BorderFactory.createEmptyBorder(5, 10, 5, 10)));
+                        optRow.setAlignmentX(LEFT_ALIGNMENT);
+
+                        JLabel letterLbl = new JLabel("(" + opt.getLetter() + ") " + opt.getOptionText());
+                        letterLbl.setFont(opt.isCorrect() ? UIUtil.labelFont() : UIUtil.normalFont());
+                        letterLbl.setForeground(opt.isCorrect() ? UIUtil.SUCCESS_TEXT : UIUtil.TEXT);
+                        optRow.add(letterLbl, BorderLayout.CENTER);
+                        if (opt.isCorrect()) {
+                            optRow.add(UIUtil.badge("CORRECT", UIUtil.SUCCESS, Color.WHITE), BorderLayout.EAST);
+                        }
+                        body.add(optRow);
+                        body.add(Box.createVerticalStrut(4));
+                    }
+
+                    if (q.getExplanation() != null && !q.getExplanation().isBlank()) {
+                        JLabel expLbl = new JLabel("Explanation: " + q.getExplanation());
+                        expLbl.setFont(UIUtil.smallFont());
+                        expLbl.setForeground(UIUtil.TEXT_MUTED);
+                        expLbl.setAlignmentX(LEFT_ALIGNMENT);
+                        body.add(Box.createVerticalStrut(4));
+                        body.add(expLbl);
+                    }
+
+                    qCard.add(body, BorderLayout.CENTER);
+                    qCard.setAlignmentX(LEFT_ALIGNMENT);
+                    listPanel.add(qCard);
+                    listPanel.add(Box.createVerticalStrut(UIUtil.SPACE_SM));
                 }
-                if (question.getExplanation() != null && !question.getExplanation().isBlank()) {
-                    sb.append("   Explanation: ").append(question.getExplanation()).append('\n');
-                }
-                sb.append('\n');
             }
 
-            JTextArea area = new JTextArea(sb.toString());
-            area.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
-            area.setEditable(false);
-            area.setCaretPosition(0);
-            JScrollPane scroll = new JScrollPane(area);
-            scroll.setPreferredSize(new Dimension(680, 500));
-            JOptionPane.showMessageDialog(this, scroll, "Quiz #" + full.getId() + " Inspection",
-                    JOptionPane.INFORMATION_MESSAGE);
+            String subtitle = "Author: " + (full.getCreatorName() == null ? "Faculty" : full.getCreatorName())
+                    + "  •  " + full.getDurationMinutes() + " min  •  " + full.getTotalMarks() + " marks";
+            UIUtil.showInspectionDialog(this, "Inspect Quiz #" + full.getId() + ": " + full.getTitle(),
+                    subtitle, UIUtil.PRIMARY, UIUtil.verticalScroll(listPanel));
         } catch (QuizNotFoundException | DatabaseException e) {
             JOptionPane.showMessageDialog(this, e.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
         }
@@ -228,7 +503,7 @@ public class QuizManagementPanel extends JPanel {
                     JOptionPane.showMessageDialog(this, "Quiz is already approved.", "Notice", JOptionPane.INFORMATION_MESSAGE);
                     return;
                 }
-                quizService.approveQuiz(quiz.getId());
+                quizService.approveQuiz(quiz.getId(), Role.ADMIN);
                 JOptionPane.showMessageDialog(this,
                         "Quiz #" + quiz.getId() + " ('" + quiz.getTitle() + "') approved successfully.\nIt is now published and available to students.",
                         "Quiz Approved", JOptionPane.INFORMATION_MESSAGE);
@@ -239,11 +514,11 @@ public class QuizManagementPanel extends JPanel {
                 if (choice != JOptionPane.YES_OPTION) {
                     return;
                 }
-                quizService.rejectQuiz(quiz.getId());
+                quizService.rejectQuiz(quiz.getId(), Role.ADMIN);
                 JOptionPane.showMessageDialog(this, "Quiz rejected.", "Quiz Rejected", JOptionPane.INFORMATION_MESSAGE);
             }
             refreshTable();
-        } catch (DatabaseException e) {
+        } catch (InvalidQuizException | DatabaseException e) {
             JOptionPane.showMessageDialog(this, e.getMessage(), "Action Failed", JOptionPane.ERROR_MESSAGE);
         }
     }

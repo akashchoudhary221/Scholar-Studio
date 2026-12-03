@@ -2,6 +2,7 @@ package com.quizplatform;
 
 import com.quizplatform.database.DatabaseConnection;
 import com.quizplatform.database.DatabaseConnection.ConnectionConfig;
+import com.quizplatform.database.DatabaseConnection.ConnectionStatus;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -10,6 +11,8 @@ import java.util.Map;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DatabaseConnectionTest {
 
@@ -198,5 +201,35 @@ class DatabaseConnectionTest {
         assertEquals("jdbc:mysql://localhost:3306/java_quiz_platform", config.getUrl());
         assertEquals("local_user", config.getUser());
         assertEquals("local_pass", config.getPassword());
+    }
+
+    @Test
+    @DisplayName("checkConnection() detects connected state, reports failures safely without leaking passwords, and recovers")
+    void testCheckConnectionAndRecovery() {
+        String h2Url = "jdbc:h2:mem:conncheck;MODE=MySQL;DB_CLOSE_DELAY=-1";
+        try {
+            DatabaseConnection.configure(h2Url, "sa", "");
+            ConnectionStatus ok = DatabaseConnection.checkConnection();
+            assertTrue(ok.isConnected(), "H2 in-memory DB should report connected");
+
+            DatabaseConnection.configure(
+                    "jdbc:mysql://127.0.0.1:1/java_quiz_platform?connectTimeout=200&socketTimeout=200",
+                    "secret_user", "super_secret_password");
+            ConnectionStatus failed = DatabaseConnection.checkConnection();
+            assertFalse(failed.isConnected(), "Unreachable port should report disconnected");
+            assertFalse(failed.getMessage().contains("super_secret_password"),
+                    "Error message must never leak database password");
+            assertFalse(failed.getTarget().contains("super_secret_password"),
+                    "Target description must never leak database password");
+            assertFalse(failed.getTarget().contains("?"),
+                    "Target description should strip query parameters");
+
+            // Recovery check: restoring valid configuration succeeds immediately
+            DatabaseConnection.configure(h2Url, "sa", "");
+            ConnectionStatus recovered = DatabaseConnection.checkConnection();
+            assertTrue(recovered.isConnected(), "Connection check should recover once DB is reachable");
+        } finally {
+            DatabaseConnection.configure(h2Url, "sa", "");
+        }
     }
 }

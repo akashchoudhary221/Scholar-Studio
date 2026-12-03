@@ -101,7 +101,9 @@ public class QuizTimer implements Runnable {
                 break;
             }
             secondsRemaining--;
-            listener.onTick(secondsRemaining);
+            if (running) {
+                listener.onTick(secondsRemaining);
+            }
         }
         if (running && secondsRemaining <= 0) {
             running = false;

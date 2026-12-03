@@ -2,10 +2,13 @@ package com.quizplatform.gui;
 
 import com.quizplatform.exception.DatabaseException;
 import com.quizplatform.exception.InvalidQuizException;
+import com.quizplatform.exception.QuizNotFoundException;
 import com.quizplatform.model.Option;
 import com.quizplatform.model.Question;
 import com.quizplatform.model.Quiz;
 import com.quizplatform.model.QuizCreator;
+import com.quizplatform.model.QuizStatus;
+import com.quizplatform.model.Role;
 import com.quizplatform.service.QuizService;
 
 import javax.swing.BorderFactory;
@@ -22,7 +25,9 @@ import javax.swing.JTable;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableColumnModel;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
@@ -33,12 +38,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Quiz Creator: author, edit, and delete questions and option sets for quizzes.
- *
- * Demonstrates:
- *  - JRadioButton + ButtonGroup for selecting the single correct answer
- *  - Collections: List<Question>, List<Quiz>
- *  - Generic and Custom Exception Handling (InvalidQuizException)
+ * Scholar Studio Quiz Creator screen: add, update, and delete questions with
+ * options A-D, marks, correct answer indicator, and review explanation.
  */
 public class QuestionManagementPanel extends JPanel {
 
@@ -46,7 +47,10 @@ public class QuestionManagementPanel extends JPanel {
     private final int creatorId;
     private final QuizService quizService = new QuizService();
 
+    // ---- Quiz selector ----
     private final JComboBox<String> quizCombo = new JComboBox<>();
+    private final JPanel statusBadgeSlot = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+    private final JLabel lockBannerLabel = new JLabel(" ");
     private List<Quiz> quizList = new ArrayList<>();
     private Quiz currentQuiz;
 
@@ -54,173 +58,311 @@ public class QuestionManagementPanel extends JPanel {
     private final DefaultTableModel tableModel =
             UIUtil.emptyModel("ID", "Question Text", "Marks", "Correct Answer");
     private final JTable table = UIUtil.readOnlyTable(tableModel);
+    private final CardLayout questionsCardLayout = new CardLayout();
+    private final JPanel questionsContainer = new JPanel(questionsCardLayout);
     private List<Question> questions = new ArrayList<>();
     private int selectedQuestionId = -1;
 
     // ---- Question form ----
-    private final JTextArea questionArea = new JTextArea(3, 40);
+    private final JTextArea questionArea = new JTextArea(3, 30);
     private final JTextField marksField = new JTextField("1", 6);
     private final JTextField[] optionFields = {
-            new JTextField(32), new JTextField(32), new JTextField(32), new JTextField(32)};
+            new JTextField(28), new JTextField(28), new JTextField(28), new JTextField(28)};
     private final JRadioButton[] correctButtons = {
             new JRadioButton("A"), new JRadioButton("B"),
             new JRadioButton("C"), new JRadioButton("D")};
+    private final UIUtil.RoundedCardPanel[] optionCards = new UIUtil.RoundedCardPanel[4];
     private final ButtonGroup correctGroup = new ButtonGroup();
-    private final JTextField explanationField = new JTextField(40);
+    private final JTextField explanationField = new JTextField(30);
+
+    // ---- Action buttons ----
+    private final JButton addButton = UIUtil.withIcon(
+            UIUtil.tealButton("Add Question"), UIUtil.IconType.CREATE, 14, Color.WHITE);
+    private final JButton updateButton = UIUtil.withIcon(
+            UIUtil.primaryButton("Update Question"), UIUtil.IconType.CHECK, 14, Color.WHITE);
+    private final JButton deleteButton = UIUtil.withIcon(
+            UIUtil.dangerButton("Delete Question"), UIUtil.IconType.CLOSE, 13, Color.WHITE);
 
     public QuestionManagementPanel(QuizCreatorDashboard dashboard, QuizCreator creator) {
         this.dashboard = dashboard;
         this.creatorId = creator.getId();
-        setLayout(new BorderLayout(0, 14));
+        setLayout(new BorderLayout(0, UIUtil.SPACE_MD));
         setBackground(UIUtil.BACKGROUND);
-        setBorder(BorderFactory.createEmptyBorder(18, 20, 18, 20));
+        setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_XL, UIUtil.SPACE_MD, UIUtil.SPACE_XL));
 
-        add(buildSelector(), BorderLayout.NORTH);
+        add(buildHeaderAndSelector(), BorderLayout.NORTH);
 
-        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
-                cardWrap("Questions in Selected Quiz", new JScrollPane(table)),
-                cardWrap("Question & Options Editor", buildQuestionForm()));
-        split.setResizeWeight(0.42);
+        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,
+                buildQuestionListCard(),
+                buildQuestionEditorCard());
+        split.setResizeWeight(0.46);
         split.setBorder(null);
         split.setBackground(UIUtil.BACKGROUND);
         add(split, BorderLayout.CENTER);
-        add(buildButtons(), BorderLayout.SOUTH);
+        add(buildActionBar(), BorderLayout.SOUTH);
 
         quizCombo.addActionListener(e -> loadSelectedQuiz());
-        table.getSelectionModel().addListSelectionListener(e -> fillFormFromSelection());
+        table.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                fillFormFromSelection();
+            }
+        });
 
+        configureTable();
         refreshQuizSelector();
     }
 
-    private JPanel cardWrap(String title, java.awt.Component content) {
-        JPanel card = new JPanel(new BorderLayout(0, 8));
-        card.setBackground(Color.WHITE);
-        card.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
-                BorderFactory.createEmptyBorder(12, 16, 12, 16)));
-        card.add(UIUtil.heading(title), BorderLayout.NORTH);
-        card.add(content, BorderLayout.CENTER);
+    private JPanel buildHeaderAndSelector() {
+        UIUtil.RoundedCardPanel surface = new UIUtil.RoundedCardPanel(new BorderLayout(0, UIUtil.SPACE_MD));
+        surface.setAccent(UIUtil.CREATOR_TEAL, UIUtil.AccentPosition.LEFT);
+        surface.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_XL, UIUtil.SPACE_MD, UIUtil.SPACE_XL));
+
+        statusBadgeSlot.setOpaque(false);
+        surface.add(UIUtil.numberedSectionHeader(
+                "01",
+                "Question & Option Studio",
+                "Author four-choice questions, marks, answer keys, and explanations",
+                statusBadgeSlot), BorderLayout.NORTH);
+
+        JPanel selectorRow = new JPanel(new BorderLayout(UIUtil.SPACE_SM, 0));
+        selectorRow.setOpaque(false);
+
+        JPanel left = new JPanel(new BorderLayout(UIUtil.SPACE_SM, 0));
+        left.setOpaque(false);
+        left.add(UIUtil.fieldLabel("Target Quiz:"), BorderLayout.WEST);
+
+        UIUtil.styleCombo(quizCombo);
+        quizCombo.setPreferredSize(new Dimension(320, UIUtil.INPUT_HEIGHT));
+        left.add(quizCombo, BorderLayout.CENTER);
+
+        JButton reloadBtn = UIUtil.withIcon(
+                UIUtil.compactSecondaryButton("Reload"), UIUtil.IconType.REFRESH, 13, UIUtil.TEXT);
+        reloadBtn.addActionListener(e -> loadSelectedQuiz());
+
+        lockBannerLabel.setFont(UIUtil.smallBoldFont());
+        lockBannerLabel.setForeground(UIUtil.WARNING_TEXT);
+
+        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, UIUtil.SPACE_MD, 0));
+        right.setOpaque(false);
+        right.add(lockBannerLabel);
+        right.add(reloadBtn);
+
+        selectorRow.add(left, BorderLayout.CENTER);
+        selectorRow.add(right, BorderLayout.EAST);
+        surface.add(selectorRow, BorderLayout.SOUTH);
+
+        return surface;
+    }
+
+    private JPanel buildQuestionListCard() {
+        UIUtil.RoundedCardPanel card = new UIUtil.RoundedCardPanel(new BorderLayout(0, UIUtil.SPACE_SM));
+        card.setMinimumSize(new Dimension(280, 0));
+        card.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_LG, UIUtil.SPACE_MD, UIUtil.SPACE_LG));
+
+        card.add(UIUtil.sectionHeader("Question Bank", "Click a question to inspect or edit"), BorderLayout.NORTH);
+
+        JScrollPane tableScroll = UIUtil.scroll(table);
+
+        JPanel empty = UIUtil.emptyState(
+                UIUtil.vectorIcon(UIUtil.IconType.QUESTIONS, 28, UIUtil.TEXT_SUBTLE),
+                "No Questions Yet",
+                "Use the editor on the right to add questions (options A-D).");
+
+        questionsContainer.setOpaque(false);
+        questionsContainer.add(tableScroll, "table");
+        questionsContainer.add(empty, "empty");
+        questionsCardLayout.show(questionsContainer, "empty");
+
+        card.add(questionsContainer, BorderLayout.CENTER);
         return card;
     }
 
-    private JPanel buildSelector() {
-        JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
-        panel.setBackground(UIUtil.BACKGROUND);
+    private JPanel buildQuestionEditorCard() {
+        UIUtil.RoundedCardPanel card = new UIUtil.RoundedCardPanel(new BorderLayout(0, UIUtil.SPACE_SM));
+        card.setMinimumSize(new Dimension(320, 0));
+        card.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_LG, UIUtil.SPACE_MD, UIUtil.SPACE_LG));
 
-        JLabel label = UIUtil.fieldLabel("Target Quiz:");
-        panel.add(label);
+        card.add(UIUtil.numberedSectionHeader(
+                "02",
+                "Question & Options Editor",
+                "Select radio button A-D to mark the correct answer",
+                null), BorderLayout.NORTH);
 
-        quizCombo.setFont(UIUtil.normalFont());
-        quizCombo.setPreferredSize(new Dimension(440, 32));
-        panel.add(quizCombo);
+        JPanel form = new UIUtil.ViewportWidthPanel();
+        form.setLayout(new GridBagLayout());
+        form.setBackground(UIUtil.SURFACE);
 
-        JButton load = UIUtil.primaryButton("🔄 Reload Questions");
-        load.addActionListener(e -> loadSelectedQuiz());
-        panel.add(load);
-
-        return panel;
-    }
-
-    private JPanel buildQuestionForm() {
-        JPanel form = new JPanel(new GridBagLayout());
-        form.setBackground(Color.WHITE);
-        GridBagConstraints gc = new GridBagConstraints();
-        gc.insets = new Insets(5, 6, 5, 6);
-        gc.anchor = GridBagConstraints.WEST;
-
-        questionArea.setFont(UIUtil.normalFont());
-        questionArea.setLineWrap(true);
-        questionArea.setWrapStyleWord(true);
+        UIUtil.styleTextArea(questionArea);
         JScrollPane qScroll = new JScrollPane(questionArea);
-        qScroll.setPreferredSize(new Dimension(480, 60));
-        addRow(form, gc, 0, "Question Text:", qScroll);
+        qScroll.setBorder(BorderFactory.createLineBorder(UIUtil.BORDER_STRONG, 1));
+        qScroll.setPreferredSize(new Dimension(260, 48));
+        qScroll.setMinimumSize(new Dimension(120, 46));
 
-        marksField.setFont(UIUtil.normalFont());
-        addRow(form, gc, 1, "Marks Value:", marksField);
+        UIUtil.styleField(marksField);
+        marksField.setPreferredSize(new Dimension(96, UIUtil.INPUT_HEIGHT));
+
+        UIUtil.styleField(explanationField);
+
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridx = 0;
+        gc.weightx = 1.0;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.anchor = GridBagConstraints.NORTHWEST;
+
+        gc.gridy = 0;
+        gc.insets = new Insets(0, 0, 2, 0);
+        form.add(UIUtil.fieldLabel("Question Text"), gc);
+        gc.gridy = 1;
+        gc.insets = new Insets(0, 0, 5, 0);
+        form.add(qScroll, gc);
+
+        JPanel marksRow = new JPanel(new FlowLayout(FlowLayout.LEFT, UIUtil.SPACE_SM, 0));
+        marksRow.setBackground(UIUtil.SURFACE);
+        marksRow.add(UIUtil.fieldLabel("Marks Value:"));
+        marksRow.add(marksField);
+        gc.gridy = 2;
+        gc.insets = new Insets(0, 0, 5, 0);
+        form.add(marksRow, gc);
+
+        gc.gridy = 3;
+        gc.insets = new Insets(0, 0, 3, 0);
+        form.add(UIUtil.fieldLabel("Answer Choices (Mark A-D for correct key)"), gc);
 
         for (int i = 0; i < 4; i++) {
-            JPanel optionRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-            optionRow.setBackground(Color.WHITE);
+            UIUtil.RoundedCardPanel optRow = new UIUtil.RoundedCardPanel(new BorderLayout(UIUtil.SPACE_SM, 0));
+            optRow.setArc(10);
+            optRow.setBorder(BorderFactory.createEmptyBorder(3, 8, 3, 8));
 
-            correctButtons[i].setFont(UIUtil.boldFont());
+            correctButtons[i].setFont(UIUtil.labelFont());
+            correctButtons[i].setOpaque(false);
             correctButtons[i].setFocusPainted(false);
+            correctButtons[i].addActionListener(e -> syncRadioCardHighlights());
             correctGroup.add(correctButtons[i]);
-            optionRow.add(correctButtons[i]);
 
-            JLabel optLabel = new JLabel("Option " + (char) ('A' + i) + ":");
-            optLabel.setFont(UIUtil.normalFont());
-            optionRow.add(optLabel);
+            UIUtil.styleField(optionFields[i]);
+            optionFields[i].setPreferredSize(new Dimension(200, 32));
+            optionFields[i].setMinimumSize(new Dimension(120, 32));
+            optRow.add(correctButtons[i], BorderLayout.WEST);
+            optRow.add(optionFields[i], BorderLayout.CENTER);
+            optionCards[i] = optRow;
 
-            optionFields[i].setFont(UIUtil.normalFont());
-            optionFields[i].setPreferredSize(new Dimension(360, 28));
-            optionRow.add(optionFields[i]);
-
-            addRow(form, gc, 2 + i, i == 0 ? "Options (A-D):" : "", optionRow);
+            gc.gridy = 4 + i;
+            gc.insets = new Insets(0, 0, 4, 0);
+            form.add(optRow, gc);
         }
         correctButtons[0].setSelected(true);
+        syncRadioCardHighlights();
 
-        explanationField.setFont(UIUtil.normalFont());
-        explanationField.setPreferredSize(new Dimension(480, 28));
-        addRow(form, gc, 6, "Explanation:", explanationField);
+        gc.gridy = 8;
+        gc.insets = new Insets(2, 0, 2, 0);
+        form.add(UIUtil.fieldLabel("Explanation (Optional, shown in student review)"), gc);
+        gc.gridy = 9;
+        gc.insets = new Insets(0, 0, 4, 0);
+        form.add(explanationField, gc);
 
-        JLabel hint = new JLabel("<html><small style='color:#64748B;'>Select the radio button (A-D) representing the correct answer. Provide optional explanation for review.</small></html>");
-        gc.gridx = 1;
-        gc.gridy = 7;
-        form.add(hint, gc);
+        JPanel northWrap = new UIUtil.ViewportWidthPanel();
+        northWrap.setLayout(new BorderLayout());
+        northWrap.setBackground(UIUtil.SURFACE);
+        northWrap.add(form, BorderLayout.NORTH);
 
-        return form;
+        JScrollPane scroll = UIUtil.verticalScroll(northWrap);
+        scroll.getViewport().setBackground(UIUtil.SURFACE);
+        card.add(scroll, BorderLayout.CENTER);
+        return card;
     }
 
-    private void addRow(JPanel form, GridBagConstraints gc, int row, String label, java.awt.Component field) {
-        gc.gridx = 0;
-        gc.gridy = row;
-        if (!label.isEmpty()) {
-            form.add(UIUtil.fieldLabel(label), gc);
-        } else {
-            form.add(new JLabel(""), gc);
-        }
-        gc.gridx = 1;
-        gc.fill = GridBagConstraints.HORIZONTAL;
-        gc.weightx = 1;
-        form.add(field, gc);
-        gc.weightx = 0;
-        gc.fill = GridBagConstraints.NONE;
-    }
+    private JPanel buildActionBar() {
+        JPanel bar = new JPanel(new BorderLayout(UIUtil.SPACE_MD, 0));
+        bar.setBackground(UIUtil.SURFACE);
+        bar.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
+                BorderFactory.createEmptyBorder(
+                        UIUtil.SPACE_SM, UIUtil.SPACE_LG, UIUtil.SPACE_SM, UIUtil.SPACE_LG)));
 
-    private JPanel buildButtons() {
-        JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
-        panel.setBackground(UIUtil.BACKGROUND);
+        JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, UIUtil.SPACE_SM, 0));
+        left.setBackground(UIUtil.SURFACE);
 
-        JButton add = UIUtil.successButton("➕ Add Question");
-        JButton update = UIUtil.primaryButton("💾 Update Question");
-        JButton delete = UIUtil.dangerButton("🗑 Delete Question");
         JButton clear = UIUtil.secondaryButton("Clear Form");
-
-        add.addActionListener(e -> addQuestion());
-        update.addActionListener(e -> updateQuestion());
-        delete.addActionListener(e -> deleteQuestion());
+        addButton.addActionListener(e -> addQuestion());
+        updateButton.addActionListener(e -> updateQuestion());
+        deleteButton.addActionListener(e -> deleteQuestion());
         clear.addActionListener(e -> clearForm());
 
-        panel.add(add);
-        panel.add(update);
-        panel.add(delete);
-        panel.add(clear);
-        return panel;
+        left.add(addButton);
+        left.add(updateButton);
+        left.add(clear);
+
+        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        right.setBackground(UIUtil.SURFACE);
+        right.add(deleteButton);
+
+        bar.add(left, BorderLayout.WEST);
+        bar.add(right, BorderLayout.EAST);
+        return bar;
+    }
+
+    private void configureTable() {
+        table.setRowHeight(36);
+        TableColumnModel cols = table.getColumnModel();
+        cols.getColumn(0).setPreferredWidth(44);
+        cols.getColumn(0).setMaxWidth(56);
+        cols.getColumn(0).setCellRenderer(UIUtil.monoCellRenderer());
+
+        cols.getColumn(1).setPreferredWidth(185);
+        cols.getColumn(2).setPreferredWidth(68);
+        cols.getColumn(2).setCellRenderer(UIUtil.centeredCellRenderer());
+        cols.getColumn(3).setPreferredWidth(120);
     }
 
     public void refreshQuizSelector() {
+        refreshQuizSelector(false);
+    }
+
+    public void refreshQuizSelector(boolean preserveSelection) {
+        int targetQuizId = (preserveSelection && currentQuiz != null) ? currentQuiz.getId() : -1;
+        refreshQuizSelectorInternal(targetQuizId, !preserveSelection);
+    }
+
+    private void refreshQuizSelectorInternal(int targetQuizId, boolean forceReload) {
         try {
             quizList = quizService.getQuizzesByCreator(creatorId);
-            quizCombo.removeAllItems();
-            for (Quiz quiz : quizList) {
-                quizCombo.addItem("#" + quiz.getId() + " - " + quiz.getTitle()
-                        + " [" + quiz.getStatus().name() + "]");
+            var listeners = quizCombo.getActionListeners();
+            for (var l : listeners) {
+                quizCombo.removeActionListener(l);
             }
-            if (!quizList.isEmpty()) {
-                quizCombo.setSelectedIndex(0);
-            } else {
-                currentQuiz = null;
-                tableModel.setRowCount(0);
+            try {
+                quizCombo.removeAllItems();
+                int targetIndex = 0;
+                for (int i = 0; i < quizList.size(); i++) {
+                    Quiz quiz = quizList.get(i);
+                    quizCombo.addItem("#" + quiz.getId() + " - " + quiz.getTitle()
+                            + " [" + quiz.getStatus().name() + "]");
+                    if (quiz.getId() == targetQuizId) {
+                        targetIndex = i;
+                    }
+                }
+                if (!quizList.isEmpty()) {
+                    quizCombo.setSelectedIndex(targetIndex);
+                    currentQuiz = quizList.get(targetIndex);
+                } else {
+                    currentQuiz = null;
+                    tableModel.setRowCount(0);
+                    questionsCardLayout.show(questionsContainer, "empty");
+                    updateStatusIndicators();
+                }
+            } finally {
+                for (var l : listeners) {
+                    quizCombo.addActionListener(l);
+                }
+            }
+            if (currentQuiz != null && forceReload) {
+                loadSelectedQuiz();
+            } else if (currentQuiz != null) {
+                updateStatusIndicators();
             }
         } catch (DatabaseException e) {
             JOptionPane.showMessageDialog(this, "Could not load quizzes:\n" + e.getMessage(),
@@ -229,17 +371,39 @@ public class QuestionManagementPanel extends JPanel {
     }
 
     public void loadQuiz(int quizId) {
-        refreshQuizSelector();
-        for (int i = 0; i < quizList.size(); i++) {
-            if (quizList.get(i).getId() == quizId) {
-                if (quizCombo.getSelectedIndex() == i) {
-                    loadSelectedQuiz();
-                } else {
-                    quizCombo.setSelectedIndex(i);
-                }
-                return;
+        refreshQuizSelectorInternal(quizId, true);
+    }
+
+    private void updateStatusIndicators() {
+        statusBadgeSlot.removeAll();
+        if (currentQuiz == null) {
+            statusBadgeSlot.add(UIUtil.badge("No Quiz", UIUtil.SURFACE_ELEVATED, UIUtil.TEXT_MUTED));
+            lockBannerLabel.setText("Create a quiz first before authoring questions.");
+            lockBannerLabel.setIcon(null);
+            setEditorEnabled(false);
+        } else {
+            statusBadgeSlot.add(UIUtil.statusBadge(currentQuiz.getStatus().name()));
+            boolean editable = currentQuiz.getStatus() == QuizStatus.DRAFT
+                    || currentQuiz.getStatus() == QuizStatus.REJECTED;
+            setEditorEnabled(editable);
+            if (editable) {
+                lockBannerLabel.setText("Editable (" + currentQuiz.getTotalMarks() + " total marks)");
+                lockBannerLabel.setForeground(UIUtil.SUCCESS_TEXT);
+                lockBannerLabel.setIcon(null);
+            } else {
+                lockBannerLabel.setText("Read-only while " + currentQuiz.getStatus().getLabel());
+                lockBannerLabel.setForeground(UIUtil.WARNING_TEXT);
+                lockBannerLabel.setIcon(UIUtil.vectorIcon(UIUtil.IconType.LOCK, 13, UIUtil.WARNING));
             }
         }
+        statusBadgeSlot.revalidate();
+        statusBadgeSlot.repaint();
+    }
+
+    private void setEditorEnabled(boolean enabled) {
+        addButton.setEnabled(enabled);
+        updateButton.setEnabled(enabled);
+        deleteButton.setEnabled(enabled);
     }
 
     private void loadSelectedQuiz() {
@@ -247,23 +411,27 @@ public class QuestionManagementPanel extends JPanel {
         if (index < 0 || index >= quizList.size()) {
             currentQuiz = null;
             tableModel.setRowCount(0);
+            questionsCardLayout.show(questionsContainer, "empty");
+            updateStatusIndicators();
             return;
         }
         currentQuiz = quizList.get(index);
+        updateStatusIndicators();
         try {
-            questions = quizService.getQuestionsForQuiz(currentQuiz.getId());
+            questions = quizService.getQuestionsForAuthoring(currentQuiz.getId(), creatorId, Role.QUIZ_CREATOR);
             tableModel.setRowCount(0);
             for (Question question : questions) {
                 Option correct = question.getCorrectOption();
                 tableModel.addRow(new Object[]{
-                        question.getId(),
+                        "#" + question.getId(),
                         question.getText(),
-                        question.getMarks() + " mark(s)",
+                        question.getMarks() + " pt",
                         correct == null ? "-" : "(" + correct.getLetter() + ") " + correct.getOptionText()
                 });
             }
+            questionsCardLayout.show(questionsContainer, questions.isEmpty() ? "empty" : "table");
             clearForm();
-        } catch (DatabaseException e) {
+        } catch (InvalidQuizException | QuizNotFoundException | DatabaseException e) {
             JOptionPane.showMessageDialog(this, "Could not load questions:\n" + e.getMessage(),
                     "Database error", JOptionPane.ERROR_MESSAGE);
         }
@@ -274,27 +442,35 @@ public class QuestionManagementPanel extends JPanel {
         if (row < 0 || row >= questions.size()) {
             return;
         }
-        selectedQuestionId = (int) tableModel.getValueAt(row, 0);
-        for (Question question : questions) {
-            if (question.getId() == selectedQuestionId) {
-                questionArea.setText(question.getText());
-                marksField.setText(String.valueOf(question.getMarks()));
-                explanationField.setText(question.getExplanation() == null ? "" : question.getExplanation());
-                for (int i = 0; i < 4; i++) {
-                    optionFields[i].setText("");
-                    correctButtons[i].setSelected(false);
+        Question selected = questions.get(row);
+        selectedQuestionId = selected.getId();
+        questionArea.setText(selected.getText());
+        marksField.setText(String.valueOf(selected.getMarks()));
+        explanationField.setText(selected.getExplanation() == null ? "" : selected.getExplanation());
+        for (int i = 0; i < 4; i++) {
+            optionFields[i].setText("");
+            correctButtons[i].setSelected(false);
+        }
+        for (Option option : selected.getOptions()) {
+            int index = option.getOptionOrder() - 1;
+            if (index >= 0 && index < 4) {
+                optionFields[index].setText(option.getOptionText());
+                if (option.isCorrect()) {
+                    correctButtons[index].setSelected(true);
                 }
-                for (Option option : question.getOptions()) {
-                    int index = option.getOptionOrder() - 1;
-                    if (index >= 0 && index < 4) {
-                        optionFields[index].setText(option.getOptionText());
-                        if (option.isCorrect()) {
-                            correctButtons[index].setSelected(true);
-                        }
-                    }
-                }
-                break;
             }
+        }
+        syncRadioCardHighlights();
+    }
+
+    private void syncRadioCardHighlights() {
+        for (int i = 0; i < optionCards.length; i++) {
+            UIUtil.RoundedCardPanel card = optionCards[i];
+            if (card == null) continue;
+            boolean sel = correctButtons[i].isSelected();
+            card.setCardBackground(sel ? UIUtil.SUCCESS_LIGHT : UIUtil.SURFACE);
+            card.setBorderColor(sel ? UIUtil.SUCCESS : UIUtil.BORDER);
+            correctButtons[i].setForeground(sel ? UIUtil.SUCCESS_TEXT : UIUtil.TEXT);
         }
     }
 
@@ -314,16 +490,47 @@ public class QuestionManagementPanel extends JPanel {
             throw new InvalidQuizException("Question text cannot be blank.");
         }
 
-        Question question = new Question(text, marks, explanationField.getText().trim());
-        question.setId(questionId);
-        question.setQuizId(currentQuiz.getId());
-
-        int correctIndex = 0;
+        int correctIndex = -1;
+        List<String> optionTexts = new ArrayList<>(4);
         for (int i = 0; i < 4; i++) {
             if (correctButtons[i].isSelected()) {
                 correctIndex = i;
             }
-            String optText = optionFields[i].getText().trim();
+            optionTexts.add(optionFields[i].getText());
+        }
+        return buildQuestion(currentQuiz.getId(), questionId, text, marks,
+                explanationField.getText(), optionTexts, correctIndex);
+    }
+
+    /**
+     * Builds a Question with its options and exactly one correct option.
+     * Extracted as a pure helper so all A-D positions can be unit tested directly.
+     */
+    public static Question buildQuestion(int quizId, int questionId, String text, int marks,
+                                         String explanation, List<String> optionTexts,
+                                         int correctIndex) throws InvalidQuizException {
+        if (text == null || text.trim().isEmpty()) {
+            throw new InvalidQuizException("Question text cannot be blank.");
+        }
+        if (marks <= 0) {
+            throw new InvalidQuizException("Question marks must be between 1 and 100.");
+        }
+        if (optionTexts == null || correctIndex < 0 || correctIndex >= optionTexts.size()) {
+            throw new InvalidQuizException("Please select the correct answer option (A-D).");
+        }
+        String selectedOptText = optionTexts.get(correctIndex);
+        if (selectedOptText == null || selectedOptText.trim().isEmpty()) {
+            throw new InvalidQuizException("The selected correct answer option ("
+                    + (char) ('A' + correctIndex) + ") must not be empty.");
+        }
+
+        Question question = new Question(text.trim(), marks, explanation == null ? "" : explanation.trim());
+        question.setId(questionId);
+        question.setQuizId(quizId);
+
+        for (int i = 0; i < optionTexts.size(); i++) {
+            String raw = optionTexts.get(i);
+            String optText = raw == null ? "" : raw.trim();
             if (!optText.isEmpty()) {
                 question.addOption(new Option(optText, i + 1, i == correctIndex));
             }
@@ -339,12 +546,13 @@ public class QuestionManagementPanel extends JPanel {
         }
         try {
             Question question = buildQuestionFromForm(0);
-            quizService.addQuestion(question);
+            quizService.addQuestion(question, creatorId, Role.QUIZ_CREATOR);
             JOptionPane.showMessageDialog(this, "Question added successfully.", "Success",
                     JOptionPane.INFORMATION_MESSAGE);
             clearForm();
             loadSelectedQuiz();
-        } catch (InvalidQuizException | DatabaseException e) {
+            dashboard.onQuestionsChanged();
+        } catch (InvalidQuizException | QuizNotFoundException | DatabaseException e) {
             JOptionPane.showMessageDialog(this, e.getMessage(), "Could Not Add Question",
                     JOptionPane.ERROR_MESSAGE);
         }
@@ -358,12 +566,13 @@ public class QuestionManagementPanel extends JPanel {
         }
         try {
             Question question = buildQuestionFromForm(selectedQuestionId);
-            quizService.updateQuestion(question);
+            quizService.updateQuestion(question, creatorId, Role.QUIZ_CREATOR);
             JOptionPane.showMessageDialog(this, "Question updated successfully.", "Success",
                     JOptionPane.INFORMATION_MESSAGE);
             clearForm();
             loadSelectedQuiz();
-        } catch (InvalidQuizException | DatabaseException e) {
+            dashboard.onQuestionsChanged();
+        } catch (InvalidQuizException | QuizNotFoundException | DatabaseException e) {
             JOptionPane.showMessageDialog(this, e.getMessage(), "Could Not Update Question",
                     JOptionPane.ERROR_MESSAGE);
         }
@@ -379,12 +588,13 @@ public class QuestionManagementPanel extends JPanel {
             return;
         }
         try {
-            quizService.deleteQuestion(selectedQuestionId, currentQuiz.getId());
+            quizService.deleteQuestion(selectedQuestionId, currentQuiz.getId(), creatorId, Role.QUIZ_CREATOR);
             JOptionPane.showMessageDialog(this, "Question deleted.", "Success",
                     JOptionPane.INFORMATION_MESSAGE);
             clearForm();
             loadSelectedQuiz();
-        } catch (DatabaseException e) {
+            dashboard.onQuestionsChanged();
+        } catch (InvalidQuizException | QuizNotFoundException | DatabaseException e) {
             JOptionPane.showMessageDialog(this, e.getMessage(), "Delete failed",
                     JOptionPane.ERROR_MESSAGE);
         }
@@ -399,6 +609,7 @@ public class QuestionManagementPanel extends JPanel {
             optionFields[i].setText("");
         }
         correctButtons[0].setSelected(true);
+        syncRadioCardHighlights();
         table.clearSelection();
     }
 }

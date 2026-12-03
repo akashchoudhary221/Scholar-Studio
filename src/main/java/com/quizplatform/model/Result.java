@@ -22,6 +22,7 @@ public class Result {
     private int totalMarks;
     private int obtainedMarks;
     private double percentage;
+    private double passPercentage = 60.0;
     private long timeTakenSeconds;
 
     private String feedback;
@@ -160,6 +161,16 @@ public class Result {
         this.submittedAt = submittedAt;
     }
 
+    public double getPassPercentage() {
+        return passPercentage;
+    }
+
+    public void setPassPercentage(double passPercentage) {
+        if (passPercentage > 0 && passPercentage <= 100.0 && !Double.isNaN(passPercentage)) {
+            this.passPercentage = passPercentage;
+        }
+    }
+
     /** "MM:SS" representation of the time spent on the quiz. */
     public String getFormattedTimeTaken() {
         long minutes = timeTakenSeconds / 60;
@@ -168,7 +179,11 @@ public class Result {
     }
 
     public boolean isPassed() {
-        return percentage >= 60.0;
+        return percentage >= passPercentage;
+    }
+
+    public boolean isPassed(double threshold) {
+        return percentage >= threshold;
     }
 
     @Override

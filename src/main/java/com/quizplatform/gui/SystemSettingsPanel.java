@@ -11,8 +11,10 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
+import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableColumnModel;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -22,7 +24,7 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 
 /**
- * Admin screen: Platform configuration settings
+ * Scholar Studio Admin screen: Platform configuration settings
  * (default duration, pass percentage, timer toggle, platform name).
  */
 public class SystemSettingsPanel extends JPanel {
@@ -31,95 +33,201 @@ public class SystemSettingsPanel extends JPanel {
 
     private final JTextField keyField = new JTextField(20);
     private final JTextField valueField = new JTextField(20);
+    private final JTextArea constraintHintLabel = new JTextArea("Select a setting from the table to edit its value.");
 
     private final DefaultTableModel tableModel =
-            UIUtil.emptyModel("Configuration Key", "Setting Value", "System Description");
+            UIUtil.emptyModel("Configuration Key", "Value", "System Description");
     private final JTable table = UIUtil.readOnlyTable(tableModel);
 
     public SystemSettingsPanel() {
-        setLayout(new BorderLayout(0, 14));
+        setLayout(new BorderLayout(0, UIUtil.SPACE_MD));
         setBackground(UIUtil.BACKGROUND);
-        setBorder(BorderFactory.createEmptyBorder(18, 20, 18, 20));
+        setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_XL, UIUtil.SPACE_MD, UIUtil.SPACE_XL));
 
-        add(buildHeader(), BorderLayout.NORTH);
-        add(new JScrollPane(table), BorderLayout.CENTER);
-        add(buildFormAndButtons(), BorderLayout.SOUTH);
+        add(buildHeaderSurface(), BorderLayout.NORTH);
+        add(buildSplitWorkspace(), BorderLayout.CENTER);
+        add(buildActionBar(), BorderLayout.SOUTH);
 
         table.getSelectionModel().addListSelectionListener(e -> {
-            int row = table.getSelectedRow();
-            if (row >= 0) {
-                keyField.setText(String.valueOf(tableModel.getValueAt(row, 0)));
-                valueField.setText(String.valueOf(tableModel.getValueAt(row, 1)));
+            if (!e.getValueIsAdjusting()) {
+                populateSelectedSetting();
             }
         });
+
+        configureTable();
         refreshTable();
     }
 
-    private JPanel buildHeader() {
-        JPanel top = new JPanel(new BorderLayout(0, 2));
-        top.setBackground(UIUtil.BACKGROUND);
-        top.add(UIUtil.heading("Global System Settings"), BorderLayout.NORTH);
-        top.add(UIUtil.mutedLabel("Configure default platform behaviors, timer limits, pass thresholds, and branding"), BorderLayout.SOUTH);
-        return top;
+    private JPanel buildHeaderSurface() {
+        JButton refreshBtn = UIUtil.withIcon(
+                UIUtil.compactSecondaryButton("Refresh Settings"), UIUtil.IconType.REFRESH, 13, UIUtil.TEXT);
+        refreshBtn.addActionListener(e -> refreshTable());
+
+        return UIUtil.sectionSurface(
+                "01",
+                "Global System Settings",
+                "Configure default duration, pass threshold, timer mode, and branding",
+                UIUtil.ADMIN_INDIGO,
+                refreshBtn);
     }
 
-    private JPanel buildFormAndButtons() {
-        JPanel container = new JPanel(new BorderLayout(0, 10));
-        container.setBackground(UIUtil.BACKGROUND);
-
-        JPanel formCard = new JPanel(new GridBagLayout());
-        formCard.setBackground(Color.WHITE);
-        formCard.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
-                BorderFactory.createEmptyBorder(14, 18, 14, 18)));
+    private JPanel buildSplitWorkspace() {
+        JPanel split = new JPanel(new GridBagLayout());
+        split.setBackground(UIUtil.BACKGROUND);
 
         GridBagConstraints gc = new GridBagConstraints();
-        gc.insets = new Insets(6, 8, 6, 8);
+        gc.gridy = 0;
+        gc.fill = GridBagConstraints.BOTH;
+        gc.weighty = 1.0;
+
+        gc.gridx = 0;
+        gc.weightx = 0.60;
+        gc.insets = new Insets(0, 0, 0, UIUtil.SPACE_MD);
+        split.add(buildTableCard(), gc);
+
+        gc.gridx = 1;
+        gc.weightx = 0.40;
+        gc.insets = new Insets(0, 0, 0, 0);
+        split.add(buildEditorCard(), gc);
+
+        return split;
+    }
+
+    private JPanel buildTableCard() {
+        UIUtil.RoundedCardPanel card = new UIUtil.RoundedCardPanel(new BorderLayout(0, UIUtil.SPACE_SM));
+        card.setMinimumSize(new Dimension(0, 0));
+        card.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_LG, UIUtil.SPACE_MD, UIUtil.SPACE_LG));
+
+        card.add(UIUtil.sectionHeader("Configuration Registry", "Click any row to edit its live parameter"), BorderLayout.NORTH);
+        JScrollPane scroll = UIUtil.scroll(table);
+        card.add(scroll, BorderLayout.CENTER);
+        return card;
+    }
+
+    private JPanel buildEditorCard() {
+        UIUtil.RoundedCardPanel card = new UIUtil.RoundedCardPanel(new BorderLayout(0, UIUtil.SPACE_MD));
+        card.setMinimumSize(new Dimension(0, 0));
+        card.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_LG, UIUtil.SPACE_MD, UIUtil.SPACE_LG));
+
+        card.add(UIUtil.numberedSectionHeader("02", "Setting Editor", "Changes apply immediately across the platform", null), BorderLayout.NORTH);
+
+        JPanel form = new UIUtil.ViewportWidthPanel();
+        form.setLayout(new GridBagLayout());
+        form.setBackground(UIUtil.SURFACE);
+
+        UIUtil.styleField(keyField);
+        UIUtil.styleField(valueField);
+        keyField.setFont(UIUtil.monoFont());
+
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridx = 0;
+        gc.weightx = 1.0;
+        gc.fill = GridBagConstraints.HORIZONTAL;
         gc.anchor = GridBagConstraints.WEST;
 
-        gc.gridx = 0;
         gc.gridy = 0;
-        formCard.add(UIUtil.fieldLabel("Setting Key:"), gc);
-        gc.gridx = 1;
-        keyField.setFont(UIUtil.normalFont());
-        keyField.setPreferredSize(new Dimension(220, 32));
-        formCard.add(keyField, gc);
-
-        gc.gridx = 2;
-        formCard.add(UIUtil.fieldLabel("Value:"), gc);
-        gc.gridx = 3;
-        valueField.setFont(UIUtil.normalFont());
-        valueField.setPreferredSize(new Dimension(220, 32));
-        formCard.add(valueField, gc);
-
-        JLabel hint = new JLabel("<html><small style='color: #64748B;'>Select any setting in the table above to populate the form for updating.</small></html>");
-        gc.gridx = 0;
+        gc.insets = new Insets(2, 0, 2, 0);
+        form.add(UIUtil.fieldLabel("Setting Key"), gc);
         gc.gridy = 1;
-        gc.gridwidth = 4;
-        formCard.add(hint, gc);
+        gc.insets = new Insets(0, 0, 10, 0);
+        form.add(keyField, gc);
 
-        container.add(formCard, BorderLayout.CENTER);
+        gc.gridy = 2;
+        gc.insets = new Insets(0, 0, 2, 0);
+        form.add(UIUtil.fieldLabel("Setting Value"), gc);
+        gc.gridy = 3;
+        gc.insets = new Insets(0, 0, 10, 0);
+        form.add(valueField, gc);
 
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
-        buttons.setBackground(UIUtil.BACKGROUND);
+        JPanel hintBox = new JPanel(new BorderLayout());
+        hintBox.setBackground(UIUtil.SURFACE_ELEVATED);
+        hintBox.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
+                BorderFactory.createEmptyBorder(UIUtil.SPACE_SM, UIUtil.SPACE_MD, UIUtil.SPACE_SM, UIUtil.SPACE_MD)));
+        constraintHintLabel.setFont(UIUtil.smallFont());
+        constraintHintLabel.setForeground(UIUtil.TEXT_MUTED);
+        constraintHintLabel.setBackground(UIUtil.SURFACE_ELEVATED);
+        constraintHintLabel.setLineWrap(true);
+        constraintHintLabel.setWrapStyleWord(true);
+        constraintHintLabel.setEditable(false);
+        constraintHintLabel.setFocusable(false);
+        constraintHintLabel.setBorder(null);
+        hintBox.add(constraintHintLabel, BorderLayout.CENTER);
 
-        JButton save = UIUtil.successButton("💾 Save Setting");
+        gc.gridy = 4;
+        gc.insets = new Insets(4, 0, 0, 0);
+        form.add(hintBox, gc);
+
+        JPanel northWrap = new UIUtil.ViewportWidthPanel();
+        northWrap.setLayout(new BorderLayout());
+        northWrap.setBackground(UIUtil.SURFACE);
+        northWrap.add(form, BorderLayout.NORTH);
+
+        JScrollPane formScroll = UIUtil.verticalScroll(northWrap);
+        formScroll.getViewport().setBackground(UIUtil.SURFACE);
+        card.add(formScroll, BorderLayout.CENTER);
+        return card;
+    }
+
+    private JPanel buildActionBar() {
+        JPanel bar = new JPanel(new BorderLayout());
+        bar.setBackground(UIUtil.SURFACE);
+        bar.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
+                BorderFactory.createEmptyBorder(
+                        UIUtil.SPACE_SM, UIUtil.SPACE_LG, UIUtil.SPACE_SM, UIUtil.SPACE_LG)));
+
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, UIUtil.SPACE_SM, 0));
+        buttons.setBackground(UIUtil.SURFACE);
+
+        JButton save = UIUtil.withIcon(UIUtil.successButton("Save Setting"), UIUtil.IconType.CHECK, 14, Color.WHITE);
         JButton clear = UIUtil.secondaryButton("Clear");
-        JButton refresh = UIUtil.secondaryButton("Refresh");
 
         save.addActionListener(e -> saveSetting());
         clear.addActionListener(e -> {
             keyField.setText("");
             valueField.setText("");
+            table.clearSelection();
+            constraintHintLabel.setText("Select a setting from the table to edit its value.");
         });
-        refresh.addActionListener(e -> refreshTable());
 
         buttons.add(save);
         buttons.add(clear);
-        buttons.add(refresh);
-        container.add(buttons, BorderLayout.SOUTH);
+        bar.add(buttons, BorderLayout.WEST);
+        return bar;
+    }
 
-        return container;
+    private void configureTable() {
+        table.setRowHeight(36);
+        TableColumnModel cols = table.getColumnModel();
+        cols.getColumn(0).setPreferredWidth(160);
+        cols.getColumn(0).setCellRenderer(UIUtil.monoCellRenderer());
+
+        cols.getColumn(1).setPreferredWidth(100);
+        cols.getColumn(1).setCellRenderer(UIUtil.centeredCellRenderer());
+
+        cols.getColumn(2).setPreferredWidth(220);
+    }
+
+    private void populateSelectedSetting() {
+        int row = table.getSelectedRow();
+        if (row < 0) {
+            return;
+        }
+        String key = String.valueOf(tableModel.getValueAt(row, 0));
+        String val = String.valueOf(tableModel.getValueAt(row, 1));
+        keyField.setText(key);
+        valueField.setText(val);
+        constraintHintLabel.setText(switch (key) {
+            case SystemSettingsService.KEY_TIMER_ENABLED -> "Accepted values: true or false";
+            case SystemSettingsService.KEY_PASS_PERCENTAGE -> "Accepted range: 1 to 100 (percent)";
+            case SystemSettingsService.KEY_DEFAULT_DURATION -> "Accepted range: 1 to 480 (minutes)";
+            case SystemSettingsService.KEY_PLATFORM_NAME -> "Accepted value: non-empty display title";
+            default -> "Enter the updated configuration value for " + key;
+        });
     }
 
     private void saveSetting() {
@@ -140,7 +248,7 @@ public class SystemSettingsPanel extends JPanel {
         }
     }
 
-    private void refreshTable() {
+    public void refreshTable() {
         try {
             tableModel.setRowCount(0);
             for (SystemSetting setting : settingsService.getAllSettings()) {

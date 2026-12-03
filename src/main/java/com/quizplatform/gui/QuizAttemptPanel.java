@@ -14,316 +14,559 @@ import com.quizplatform.service.ResultService;
 import com.quizplatform.timer.QuizTimer;
 
 import javax.swing.BorderFactory;
-import javax.swing.Box;
-import javax.swing.BoxLayout;
 import javax.swing.ButtonGroup;
+import javax.swing.Icon;
 import javax.swing.JButton;
+import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JProgressBar;
 import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
-import javax.swing.JSplitPane;
+import javax.swing.JTextArea;
+import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
+import javax.swing.WindowConstants;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
-import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
 import java.awt.GridLayout;
+import java.awt.Insets;
+import java.awt.Rectangle;
+import java.awt.RenderingHints;
+import java.awt.Window;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.awt.geom.RoundRectangle2D;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Modern participant quiz execution screen.
+ * Scholar Studio 2.0 Signature Quiz Attempt Screen.
  *
- * Demonstrates:
- *  - MULTITHREADING: Dedicated QuizTimer thread counting down once per second
- *  - SWING THREADING: All GUI updates dispatched to Event Dispatch Thread via invokeLater()
- *  - QUESTION PALETTE: Interactive answered/unanswered question navigation matrix
- *  - VISUALLY DISTINCT ANSWER STATES: Card-style radio option selection
- *  - RACE CONDITION PREVENTION: Thread-safe auto-submission vs manual submission
+ * Layout:
+ *  NORTH  -> Sticky header card with Quiz Title, progress bar, and Marigold/Red pill countdown timer
+ *  CENTER -> Split workspace (70% Left Question Card with A-D OptionCardButtons & action bar | 30% Right Question Navigator with QuestionNavTiles & Submit Quiz CTA)
+ *
+ * Preserves all QuizTimer, sessionId invalidation, submissionToken idempotency,
+ * confirm/timeout race handling, and QuizSubmissionFlowTest hooks.
  */
 public class QuizAttemptPanel extends JPanel {
 
     private final ParticipantDashboard dashboard;
     private final Participant participant;
     private final QuizService quizService = new QuizService();
-    private final ResultService resultService = new ResultService();
+    private final ResultService resultService;
 
-    // ---- Attempt state ----
+    // ---- Attempt state (preserved invariants) ----
     private Quiz currentQuiz;
     private List<Question> questions = new ArrayList<>();
     private final Map<Integer, Long> selectedAnswers = new HashMap<>(); // questionId -> optionId
     private int currentIndex;
-    private boolean submitted;
+    private volatile boolean attemptActive;
+    private final AtomicBoolean submissionClaimed = new AtomicBoolean(false);
+    private long attemptSessionId;
+    private String currentSubmissionToken;
     private long startedAtMillis;
+    private boolean attemptTimerEnabled = true;
     private QuizTimer timer;
+    private JDialog activeConfirmDialog;
 
-    // ---- GUI components ----
+    // ---- Header & Timer UI ----
     private final JLabel quizTitleLabel = new JLabel("No quiz loaded");
     private final JLabel quizMetaLabel = new JLabel(" ");
-    private final JLabel timerLabel = new JLabel("⏱ 00:00", SwingConstants.CENTER);
-    private final JPanel timerBadge = new JPanel(new BorderLayout());
+    private final JLabel headerProgressLabel = new JLabel("Question 0 of 0");
+    private final JProgressBar attemptProgressBar = new JProgressBar(0, 1);
 
-    private final JPanel questionContent = new JPanel(new BorderLayout(0, 14));
+    private Color timerPillBg = UIUtil.WARNING_LIGHT;
+    private Color timerPillBorder = UIUtil.WARNING;
+    private final JPanel timerBadge = new JPanel(new BorderLayout(0, 1)) {
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            RoundRectangle2D.Float pill = new RoundRectangle2D.Float(1, 1, getWidth() - 2f, getHeight() - 2f, 14, 14);
+            g2.setColor(timerPillBg);
+            g2.fill(pill);
+            g2.setColor(timerPillBorder);
+            g2.draw(pill);
+            g2.dispose();
+            super.paintComponent(g);
+        }
+    };
+    private final JLabel timerCaptionLabel = new JLabel("TIME REMAINING", SwingConstants.CENTER);
+    private final JLabel timerLabel = new JLabel("00:00", SwingConstants.CENTER);
+
+    // ---- Question Card & Navigator Sidebar ----
+    private final JPanel questionContent = new JPanel(new BorderLayout());
     private final JPanel palettePanel = new JPanel();
-    private final List<JButton> paletteButtons = new ArrayList<>();
+    private final JLabel paletteSummaryLabel = new JLabel("0 of 0 answered");
+    private final List<UIUtil.QuestionNavTile> paletteTiles = new ArrayList<>();
 
-    private final JButton prevButton = UIUtil.secondaryButton("← Previous");
-    private final JButton nextButton = UIUtil.primaryButton("Next →");
-    private final JButton submitButton = UIUtil.successButton("✔ Submit Quiz");
+    // ---- Navigation & Submission Controls ----
+    private final JButton prevButton = UIUtil.compactSecondaryButton("Previous");
+    private final JButton clearButton = UIUtil.compactSecondaryButton("Clear");
+    private final JButton nextButton = UIUtil.compactPrimaryButton("Next");
+    private final JButton submitButton = UIUtil.withIcon(
+            UIUtil.successButton("Submit Quiz"), UIUtil.IconType.CHECK, 15, Color.WHITE);
+    private final JLabel footerStatusLabel = new JLabel("0 answered");
 
     private JPanel optionsPanel;
     private ButtonGroup currentOptionGroup = new ButtonGroup();
 
-    // Timer listener marshaled cleanly to the EDT
-    private final QuizTimer.QuizTimerListener timerListener = new QuizTimer.QuizTimerListener() {
-        @Override
-        public void onTick(int secondsRemaining) {
-            SwingUtilities.invokeLater(() -> {
-                timerLabel.setText("⏱ " + QuizTimer.format(secondsRemaining));
-                if (secondsRemaining <= 30) {
-                    timerBadge.setBackground(UIUtil.DANGER_LIGHT);
-                    timerBadge.setBorder(BorderFactory.createLineBorder(UIUtil.DANGER, 2));
-                    timerLabel.setForeground(UIUtil.DANGER);
-                } else if (secondsRemaining <= 60) {
-                    timerBadge.setBackground(UIUtil.WARNING_LIGHT);
-                    timerBadge.setBorder(BorderFactory.createLineBorder(UIUtil.WARNING, 1));
-                    timerLabel.setForeground(UIUtil.WARNING);
-                } else {
-                    timerBadge.setBackground(Color.WHITE);
-                    timerBadge.setBorder(BorderFactory.createLineBorder(UIUtil.BORDER, 1));
-                    timerLabel.setForeground(UIUtil.ACCENT);
-                }
-            });
-        }
+    /** Creates a timer listener bound to a specific attempt session so stale callbacks are ignored. */
+    private QuizTimer.QuizTimerListener createTimerListener(long sessionId) {
+        return new QuizTimer.QuizTimerListener() {
+            @Override
+            public void onTick(int secondsRemaining) {
+                SwingUtilities.invokeLater(() -> {
+                    if (sessionId != attemptSessionId || !attemptActive) {
+                        return;
+                    }
+                    timerLabel.setText(QuizTimer.format(secondsRemaining));
+                    applyTimerVisualState(secondsRemaining);
+                });
+            }
 
-        @Override
-        public void onTimeExpired() {
-            SwingUtilities.invokeLater(() -> {
-                timerLabel.setText("⏱ TIME OVER");
-                timerBadge.setBackground(UIUtil.DANGER_LIGHT);
-                timerLabel.setForeground(UIUtil.DANGER);
-                JOptionPane.showMessageDialog(QuizAttemptPanel.this,
-                        "Time limit reached!\nYour quiz has been automatically submitted.",
-                        "Time Expired", JOptionPane.INFORMATION_MESSAGE);
-                submitQuiz(true);
-            });
-        }
-    };
+            @Override
+            public void onTimeExpired() {
+                SwingUtilities.invokeLater(() -> {
+                    if (sessionId != attemptSessionId || !attemptActive || submissionClaimed.get()) {
+                        return;
+                    }
+                    timerLabel.setText("00:00");
+                    timerCaptionLabel.setText("TIME EXPIRED");
+                    applyTimerVisualState(0);
+                    disposeActiveConfirmDialog();
+                    submitQuiz(true);
+                });
+            }
+        };
+    }
 
     public QuizAttemptPanel(ParticipantDashboard dashboard, Participant participant) {
+        this(dashboard, participant, new ResultService());
+    }
+
+    public QuizAttemptPanel(ParticipantDashboard dashboard, Participant participant, ResultService resultService) {
         this.dashboard = dashboard;
         this.participant = participant;
-        setLayout(new BorderLayout(0, 12));
+        this.resultService = resultService != null ? resultService : new ResultService();
+        setLayout(new BorderLayout(0, UIUtil.SPACE_MD));
         setBackground(UIUtil.BACKGROUND);
-        setBorder(BorderFactory.createEmptyBorder(16, 20, 16, 20));
+        setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_XL, UIUtil.SPACE_MD, UIUtil.SPACE_XL));
 
         add(buildHeader(), BorderLayout.NORTH);
-        add(buildCenter(), BorderLayout.CENTER);
-        add(buildFooter(), BorderLayout.SOUTH);
+        add(buildSplitWorkspace(), BorderLayout.CENTER);
 
         prevButton.addActionListener(e -> navigate(-1));
         nextButton.addActionListener(e -> navigate(1));
+        clearButton.addActionListener(e -> clearCurrentSelection());
         submitButton.addActionListener(e -> submitQuiz(false));
     }
 
     private JPanel buildHeader() {
-        JPanel header = new JPanel(new BorderLayout(16, 0));
-        header.setBackground(Color.WHITE);
-        header.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
-                BorderFactory.createEmptyBorder(12, 18, 12, 18)));
+        UIUtil.RoundedCardPanel header = new UIUtil.RoundedCardPanel(new BorderLayout(UIUtil.SPACE_LG, 0));
+        header.setAccent(UIUtil.PRIMARY, UIUtil.AccentPosition.LEFT);
+        header.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_LG, UIUtil.SPACE_MD, UIUtil.SPACE_LG));
 
-        JPanel left = new JPanel();
-        left.setLayout(new BoxLayout(left, BoxLayout.Y_AXIS));
-        left.setBackground(Color.WHITE);
+        JPanel left = new JPanel(new GridBagLayout());
+        left.setOpaque(false);
+        GridBagConstraints lc = new GridBagConstraints();
+        lc.gridx = 0;
+        lc.weightx = 1.0;
+        lc.fill = GridBagConstraints.HORIZONTAL;
+        lc.anchor = GridBagConstraints.WEST;
 
         quizTitleLabel.setFont(UIUtil.subTitleFont());
         quizTitleLabel.setForeground(UIUtil.TEXT);
+        quizTitleLabel.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 10));
+
+        headerProgressLabel.setFont(UIUtil.smallBoldFont());
+        headerProgressLabel.setForeground(UIUtil.ACCENT);
 
         quizMetaLabel.setFont(UIUtil.smallFont());
-        quizMetaLabel.setForeground(UIUtil.TEXT_MUTED);
+        quizMetaLabel.setForeground(UIUtil.TEXT_SECONDARY);
+        quizMetaLabel.setMinimumSize(new Dimension(0, 16));
 
-        left.add(quizTitleLabel);
-        left.add(Box.createVerticalStrut(2));
-        left.add(quizMetaLabel);
-        header.add(left, BorderLayout.WEST);
+        attemptProgressBar.setPreferredSize(new Dimension(120, 6));
+        attemptProgressBar.setForeground(UIUtil.ACCENT);
+        attemptProgressBar.setBackground(UIUtil.BORDER);
+        attemptProgressBar.setBorderPainted(false);
 
-        // Timer badge on right
-        timerBadge.setBackground(Color.WHITE);
-        timerBadge.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
-                BorderFactory.createEmptyBorder(6, 16, 6, 16)));
-        timerLabel.setFont(new Font("Segoe UI", Font.BOLD, 20));
-        timerLabel.setForeground(UIUtil.ACCENT);
+        lc.gridy = 0;
+        lc.insets = new Insets(0, 0, 2, 0);
+        left.add(quizTitleLabel, lc);
+
+        lc.gridy = 1;
+        lc.insets = new Insets(0, 0, 8, 0);
+        JPanel metaRow = new JPanel(new FlowLayout(FlowLayout.LEFT, UIUtil.SPACE_MD, 0));
+        metaRow.setOpaque(false);
+        metaRow.add(headerProgressLabel);
+        metaRow.add(quizMetaLabel);
+        left.add(metaRow, lc);
+
+        lc.gridy = 2;
+        lc.insets = new Insets(0, 0, 0, 0);
+        left.add(attemptProgressBar, lc);
+
+        header.add(left, BorderLayout.CENTER);
+
+        // High-contrast Pill Timer anchored EAST
+        timerCaptionLabel.setFont(UIUtil.kickerFont());
+        timerCaptionLabel.setForeground(UIUtil.WARNING_TEXT);
+
+        timerLabel.setFont(UIUtil.monoBoldFont());
+        timerLabel.setForeground(UIUtil.WARNING_TEXT);
+        timerLabel.setIcon(UIUtil.vectorIcon(UIUtil.IconType.TIMER, 18, UIUtil.WARNING_HOVER));
+        timerLabel.setIconTextGap(8);
+
+        timerBadge.setOpaque(false);
+        timerBadge.setPreferredSize(new Dimension(168, 56));
+        timerBadge.setMinimumSize(new Dimension(168, 56));
+        timerBadge.setBorder(BorderFactory.createEmptyBorder(6, 14, 6, 14));
+        timerBadge.add(timerCaptionLabel, BorderLayout.NORTH);
         timerBadge.add(timerLabel, BorderLayout.CENTER);
         header.add(timerBadge, BorderLayout.EAST);
 
         return header;
     }
 
-    private JPanel buildCenter() {
-        JPanel center = new JPanel(new BorderLayout(14, 0));
-        center.setBackground(UIUtil.BACKGROUND);
+    private void applyTimerVisualState(int secondsRemaining) {
+        if (secondsRemaining <= 60) {
+            timerPillBg = UIUtil.DANGER_LIGHT;
+            timerPillBorder = UIUtil.DANGER;
+            timerCaptionLabel.setText(secondsRemaining <= 0 ? "TIME EXPIRED" : "FINAL MINUTE");
+            timerCaptionLabel.setForeground(UIUtil.DANGER_TEXT);
+            timerLabel.setForeground(UIUtil.DANGER);
+            timerLabel.setIcon(UIUtil.vectorIcon(UIUtil.IconType.TIMER, 18, UIUtil.DANGER));
+        } else {
+            timerPillBg = UIUtil.WARNING_LIGHT;
+            timerPillBorder = UIUtil.WARNING;
+            timerCaptionLabel.setText("TIME REMAINING");
+            timerCaptionLabel.setForeground(UIUtil.WARNING_TEXT);
+            timerLabel.setForeground(UIUtil.WARNING_TEXT);
+            timerLabel.setIcon(UIUtil.vectorIcon(UIUtil.IconType.TIMER, 18, UIUtil.WARNING_HOVER));
+        }
+        timerBadge.repaint();
+    }
 
-        // Left Side: Question Navigation Palette Card
-        JPanel paletteCard = new JPanel(new BorderLayout(0, 10));
-        paletteCard.setBackground(Color.WHITE);
-        paletteCard.setPreferredSize(new Dimension(220, 300));
-        paletteCard.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
-                BorderFactory.createEmptyBorder(14, 14, 14, 14)));
+    private void applyDisabledTimerVisualState() {
+        timerPillBg = UIUtil.SURFACE_ELEVATED;
+        timerPillBorder = UIUtil.BORDER_STRONG;
+        timerCaptionLabel.setText("UNTIMED MODE");
+        timerCaptionLabel.setForeground(UIUtil.TEXT_SECONDARY);
+        timerLabel.setText("Untimed");
+        timerLabel.setForeground(UIUtil.TEXT_SECONDARY);
+        timerLabel.setIcon(UIUtil.vectorIcon(UIUtil.IconType.TIMER, 18, UIUtil.TEXT_SECONDARY));
+        timerBadge.repaint();
+    }
+
+    private JPanel buildSplitWorkspace() {
+        JPanel split = new JPanel(new GridBagLayout());
+        split.setBackground(UIUtil.BACKGROUND);
+
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridy = 0;
+        gc.fill = GridBagConstraints.BOTH;
+        gc.weighty = 1.0;
+
+        // Left/Center (70%): Question Card + Navigation Action Bar
+        JPanel leftColumn = new JPanel(new BorderLayout(0, UIUtil.SPACE_MD));
+        leftColumn.setOpaque(false);
+        leftColumn.setMinimumSize(new Dimension(0, 0));
+
+        questionContent.setOpaque(false);
+        questionContent.setMinimumSize(new Dimension(0, 0));
+        leftColumn.add(questionContent, BorderLayout.CENTER);
+        leftColumn.add(buildQuestionActionBar(), BorderLayout.SOUTH);
+
+        gc.gridx = 0;
+        gc.weightx = 0.70;
+        gc.insets = new Insets(0, 0, 0, UIUtil.SPACE_MD);
+        split.add(leftColumn, gc);
+
+        // Right Sidebar (30%): Question Navigator + Legend + Submit Quiz CTA
+        gc.gridx = 1;
+        gc.weightx = 0.30;
+        gc.insets = new Insets(0, 0, 0, 0);
+        split.add(buildNavigatorSidebar(), gc);
+
+        return split;
+    }
+
+    private JPanel buildQuestionActionBar() {
+        UIUtil.RoundedCardPanel bar = new UIUtil.RoundedCardPanel(new BorderLayout(UIUtil.SPACE_SM, 0));
+        bar.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_SM, UIUtil.SPACE_MD, UIUtil.SPACE_SM, UIUtil.SPACE_MD));
+
+        JPanel leftBtns = new JPanel(new FlowLayout(FlowLayout.LEFT, UIUtil.SPACE_SM, 0));
+        leftBtns.setOpaque(false);
+        leftBtns.add(prevButton);
+        leftBtns.add(clearButton);
+
+        JPanel rightBtns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        rightBtns.setOpaque(false);
+        nextButton.setIcon(UIUtil.vectorIcon(UIUtil.IconType.ARROW_RIGHT, 14, Color.WHITE));
+        nextButton.setDisabledIcon(UIUtil.vectorIcon(UIUtil.IconType.ARROW_RIGHT, 14, UIUtil.TEXT_SUBTLE));
+        nextButton.setHorizontalTextPosition(SwingConstants.LEFT);
+        nextButton.setIconTextGap(6);
+        rightBtns.add(nextButton);
+
+        bar.add(leftBtns, BorderLayout.WEST);
+        bar.add(rightBtns, BorderLayout.EAST);
+        return bar;
+    }
+
+    private JPanel buildNavigatorSidebar() {
+        UIUtil.RoundedCardPanel sidebar = new UIUtil.RoundedCardPanel(new BorderLayout(0, UIUtil.SPACE_MD));
+        sidebar.setMinimumSize(new Dimension(205, 200));
+        sidebar.setPreferredSize(new Dimension(245, 400));
+        sidebar.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_MD, UIUtil.SPACE_MD, UIUtil.SPACE_MD, UIUtil.SPACE_MD));
+
+        JPanel palHeader = new JPanel(new BorderLayout(0, 2));
+        palHeader.setOpaque(false);
+        palHeader.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, UIUtil.BORDER),
+                BorderFactory.createEmptyBorder(0, 0, UIUtil.SPACE_SM, 0)));
 
         JLabel palTitle = new JLabel("Question Navigator");
         palTitle.setFont(UIUtil.headingFont());
         palTitle.setForeground(UIUtil.TEXT);
-        paletteCard.add(palTitle, BorderLayout.NORTH);
 
-        palettePanel.setBackground(Color.WHITE);
-        paletteCard.add(new JScrollPane(palettePanel), BorderLayout.CENTER);
+        paletteSummaryLabel.setFont(UIUtil.smallFont());
+        paletteSummaryLabel.setForeground(UIUtil.TEXT_SECONDARY);
 
-        // Palette legend
-        JPanel legend = new JPanel(new GridLayout(3, 1, 0, 4));
-        legend.setBackground(Color.WHITE);
-        legend.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
-        legend.add(createLegendItem("🟢 Answered", UIUtil.SUCCESS));
-        legend.add(createLegendItem("🔵 Current", UIUtil.ACCENT));
-        legend.add(createLegendItem("⚪ Unanswered", UIUtil.TEXT_MUTED));
-        paletteCard.add(legend, BorderLayout.SOUTH);
+        palHeader.add(palTitle, BorderLayout.NORTH);
+        palHeader.add(paletteSummaryLabel, BorderLayout.SOUTH);
+        sidebar.add(palHeader, BorderLayout.NORTH);
 
-        center.add(paletteCard, BorderLayout.WEST);
+        palettePanel.setOpaque(false);
+        JPanel palNorthWrap = new JPanel(new BorderLayout());
+        palNorthWrap.setOpaque(false);
+        palNorthWrap.add(palettePanel, BorderLayout.NORTH);
 
-        // Right Side: Question Card
-        questionContent.setBackground(UIUtil.BACKGROUND);
-        center.add(questionContent, BorderLayout.CENTER);
+        JScrollPane palScroll = new JScrollPane(
+                palNorthWrap,
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
+                JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        palScroll.setBorder(null);
+        palScroll.getViewport().setBackground(UIUtil.SURFACE);
+        sidebar.add(palScroll, BorderLayout.CENTER);
 
-        return center;
+        // Bottom: Swatch Legend + Prominent Submit Quiz Button
+        JPanel bottom = new JPanel(new BorderLayout(0, UIUtil.SPACE_MD));
+        bottom.setOpaque(false);
+
+        JPanel legend = new JPanel(new GridLayout(3, 1, 0, 6));
+        legend.setOpaque(false);
+        legend.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, UIUtil.BORDER),
+                BorderFactory.createEmptyBorder(UIUtil.SPACE_SM, 0, 0, 0)));
+        legend.add(createLegendItem("Current Question", UIUtil.PRIMARY, UIUtil.ACCENT));
+        legend.add(createLegendItem("Answered", UIUtil.ACCENT, UIUtil.ACCENT_HOVER));
+        legend.add(createLegendItem("Unanswered", UIUtil.SURFACE, UIUtil.BORDER_STRONG));
+
+        JPanel submitWrap = new JPanel(new BorderLayout());
+        submitWrap.setOpaque(false);
+        submitButton.setPreferredSize(new Dimension(200, 42));
+        submitWrap.add(submitButton, BorderLayout.CENTER);
+
+        bottom.add(legend, BorderLayout.NORTH);
+        bottom.add(submitWrap, BorderLayout.SOUTH);
+        sidebar.add(bottom, BorderLayout.SOUTH);
+
+        return sidebar;
     }
 
-    private JLabel createLegendItem(String text, Color color) {
-        JLabel label = new JLabel(text);
+    private JLabel createLegendItem(String text, Color fill, Color stroke) {
+        JLabel label = new JLabel(text, new SwatchIcon(11, fill, stroke), SwingConstants.LEFT);
+        label.setIconTextGap(8);
         label.setFont(UIUtil.smallFont());
-        label.setForeground(color);
+        label.setForeground(UIUtil.TEXT_SECONDARY);
         return label;
     }
 
-    private JPanel buildFooter() {
-        JPanel footer = new JPanel(new BorderLayout());
-        footer.setBackground(Color.WHITE);
-        footer.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
-                BorderFactory.createEmptyBorder(10, 18, 10, 18)));
+    /** Returns whether a countdown timer thread is active for the current attempt. */
+    public boolean isTimerActiveForCurrentAttempt() {
+        return attemptActive && attemptTimerEnabled && timer != null;
+    }
 
-        JPanel navGroup = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
-        navGroup.setBackground(Color.WHITE);
-        navGroup.add(prevButton);
-        navGroup.add(nextButton);
-        footer.add(navGroup, BorderLayout.WEST);
+    /** Returns true when a quiz attempt is currently active and not yet submitted. */
+    public boolean isAttemptInProgress() {
+        return attemptActive && !submissionClaimed.get() && currentQuiz != null;
+    }
 
-        JPanel submitGroup = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        submitGroup.setBackground(Color.WHITE);
-        submitGroup.add(submitButton);
-        footer.add(submitGroup, BorderLayout.EAST);
+    /**
+     * Stops any running timer thread and marks the active attempt as abandoned.
+     * Safe to call repeatedly from navigation guards, window close, or logout.
+     */
+    public void cancelActiveAttempt() {
+        attemptActive = false;
+        attemptSessionId++;
+        disposeActiveConfirmDialog();
+        if (timer != null) {
+            timer.stop();
+            timer = null;
+        }
+    }
 
-        return footer;
+    public boolean prepareQuiz(Quiz quiz) {
+        return prepareQuiz(quiz, true);
     }
 
     /**
      * Loads a quiz, builds the question palette, and starts the countdown thread.
      */
-    public void prepareQuiz(Quiz quiz) {
+    public boolean prepareQuiz(Quiz quiz, boolean showErrorDialog) {
         try {
-            if (timer != null) {
-                timer.stop();
+            cancelActiveAttempt();
+            if (quiz == null) {
+                currentQuiz = null;
+                if (showErrorDialog) {
+                    UIUtil.error(this, "Selected quiz could not be loaded.");
+                }
+                return false;
+            }
+            if (dashboard != null) {
+                Quiz latestQuiz = quizService.getQuizById(quiz.getId());
+                if (latestQuiz == null || !latestQuiz.isApproved()) {
+                    currentQuiz = null;
+                    if (showErrorDialog) {
+                        UIUtil.error(this, "This quiz is not currently approved for participant attempts.");
+                    }
+                    return false;
+                }
+                quiz = latestQuiz;
             }
             currentQuiz = quiz;
             questions = quizService.getQuestionsForQuiz(quiz.getId());
             if (questions.isEmpty()) {
-                UIUtil.error(this, "This quiz currently has no questions and cannot be started.");
-                return;
+                currentQuiz = null;
+                if (showErrorDialog) {
+                    UIUtil.error(this, "This quiz currently has no questions and cannot be started.");
+                }
+                return false;
             }
             selectedAnswers.clear();
             currentIndex = 0;
-            submitted = false;
+            submissionClaimed.set(false);
+            attemptActive = true;
+            long sessionId = ++attemptSessionId;
+            currentSubmissionToken = UUID.randomUUID().toString();
             startedAtMillis = System.currentTimeMillis();
+            attemptTimerEnabled = resultService.isTimerEnabled();
 
             quizTitleLabel.setText(quiz.getTitle());
-            quizMetaLabel.setText("Total: " + questions.size() + " Questions  |  "
-                    + quiz.getTotalMarks() + " Marks  |  Duration: " + quiz.getDurationMinutes() + " mins");
-            timerLabel.setText("⏱ " + QuizTimer.format(quiz.getDurationMinutes() * 60));
+            String participantName = (participant != null && participant.getName() != null)
+                    ? participant.getName() : "Participant";
+            quizMetaLabel.setText(participantName
+                    + "  •  " + quiz.getTotalMarks() + " Marks  •  "
+                    + (attemptTimerEnabled ? (quiz.getDurationMinutes() + " min limit") : "Untimed"));
+
+            attemptProgressBar.setMaximum(questions.size());
+            attemptProgressBar.setValue(0);
+
             submitButton.setEnabled(true);
+            clearButton.setEnabled(true);
 
             buildPaletteButtons();
             renderQuestion();
 
-            // Dedicated background countdown thread
-            timer = new QuizTimer(quiz.getDurationMinutes() * 60, timerListener);
-            timer.start();
+            if (attemptTimerEnabled) {
+                int initialSeconds = quiz.getDurationMinutes() * 60;
+                timerLabel.setText(QuizTimer.format(initialSeconds));
+                applyTimerVisualState(initialSeconds);
+                timer = new QuizTimer(initialSeconds, createTimerListener(sessionId));
+                timer.start();
+            } else {
+                timer = null;
+                applyDisabledTimerVisualState();
+            }
+            return true;
 
         } catch (DatabaseException e) {
-            UIUtil.error(this, "Could not load quiz questions:\n" + e.getMessage());
+            cancelActiveAttempt();
+            currentQuiz = null;
+            if (showErrorDialog) {
+                UIUtil.error(this, "Could not load quiz questions:\n" + e.getMessage());
+            }
+            return false;
         }
     }
 
-    /** Builds the interactive Question Palette buttons grid. */
+    /** Builds the interactive QuestionNavTile grid inside Question Navigator. */
     private void buildPaletteButtons() {
         palettePanel.removeAll();
-        paletteButtons.clear();
+        paletteTiles.clear();
 
         int cols = 4;
         int rows = (int) Math.ceil((double) questions.size() / cols);
-        palettePanel.setLayout(new GridLayout(Math.max(rows, 1), cols, 6, 6));
+        palettePanel.setLayout(new GridLayout(Math.max(rows, 1), cols, 8, 8));
 
         for (int i = 0; i < questions.size(); i++) {
             final int index = i;
-            JButton btn = new JButton(String.valueOf(i + 1));
-            btn.setFont(UIUtil.smallBoldFont());
-            btn.setFocusPainted(false);
-            btn.setCursor(new Cursor(Cursor.HAND_CURSOR));
-            btn.setPreferredSize(new Dimension(38, 34));
-            btn.addActionListener(e -> jumpToQuestion(index));
-            paletteButtons.add(btn);
-            palettePanel.add(btn);
+            UIUtil.QuestionNavTile tile = new UIUtil.QuestionNavTile(i + 1);
+            tile.addActionListener(e -> jumpToQuestion(index));
+            paletteTiles.add(tile);
+            palettePanel.add(tile);
         }
         palettePanel.revalidate();
         palettePanel.repaint();
     }
 
-    /** Updates the palette button colors based on current & answered states. */
+    /** Updates QuestionNavTile states and progress indicators based on current & answered states. */
     private void refreshPaletteState() {
         for (int i = 0; i < questions.size(); i++) {
-            JButton btn = paletteButtons.get(i);
+            UIUtil.QuestionNavTile tile = paletteTiles.get(i);
             Question q = questions.get(i);
             boolean isAnswered = selectedAnswers.containsKey(q.getId());
             boolean isCurrent = (i == currentIndex);
 
             if (isCurrent) {
-                btn.setBackground(UIUtil.ACCENT);
-                btn.setForeground(Color.WHITE);
-                btn.setBorder(BorderFactory.createLineBorder(UIUtil.PRIMARY, 2));
+                tile.setTileState(UIUtil.QuestionNavTile.TileState.CURRENT);
             } else if (isAnswered) {
-                btn.setBackground(UIUtil.SUCCESS);
-                btn.setForeground(Color.WHITE);
-                btn.setBorder(BorderFactory.createLineBorder(UIUtil.SUCCESS, 1));
+                tile.setTileState(UIUtil.QuestionNavTile.TileState.ANSWERED);
             } else {
-                btn.setBackground(Color.WHITE);
-                btn.setForeground(UIUtil.TEXT);
-                btn.setBorder(BorderFactory.createLineBorder(UIUtil.BORDER, 1));
+                tile.setTileState(UIUtil.QuestionNavTile.TileState.UNANSWERED);
             }
+        }
+
+        int total = questions.size();
+        int answeredCount = selectedAnswers.size();
+        headerProgressLabel.setText("Question " + (currentIndex + 1) + " of " + total);
+        paletteSummaryLabel.setText(answeredCount + " of " + total + " answered");
+        footerStatusLabel.setText(answeredCount + " / " + total + " answered");
+        attemptProgressBar.setMaximum(Math.max(total, 1));
+        attemptProgressBar.setValue(answeredCount);
+
+        if (currentIndex < questions.size()) {
+            clearButton.setEnabled(attemptActive && !submissionClaimed.get()
+                    && selectedAnswers.containsKey(questions.get(currentIndex).getId()));
         }
     }
 
     private void jumpToQuestion(int target) {
-        if (submitted || target < 0 || target >= questions.size()) {
+        if (!attemptActive || submissionClaimed.get() || target < 0 || target >= questions.size()) {
             return;
         }
         rememberSelection();
@@ -331,61 +574,104 @@ public class QuizAttemptPanel extends JPanel {
         renderQuestion();
     }
 
-    /** Rebuilds the current question display card and option buttons. */
+    /** Rebuilds the elevated Question Card and A/B/C/D OptionCardButtons. */
     private void renderQuestion() {
         Question question = questions.get(currentIndex);
 
-        JPanel card = new JPanel(new BorderLayout(0, 16));
-        card.setBackground(Color.WHITE);
-        card.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(UIUtil.BORDER, 1),
-                BorderFactory.createEmptyBorder(22, 24, 22, 24)));
+        UIUtil.RoundedCardPanel outerCard = new UIUtil.RoundedCardPanel(new BorderLayout());
+        outerCard.setBorder(BorderFactory.createEmptyBorder(
+                UIUtil.SPACE_LG, UIUtil.SPACE_XL, UIUtil.SPACE_LG, UIUtil.SPACE_XL));
 
-        // Question header: Number + Marks badge
-        JPanel qTop = new JPanel(new BorderLayout());
-        qTop.setBackground(Color.WHITE);
+        JPanel cardInner = new ViewportWidthPanel();
+        cardInner.setLayout(new GridBagLayout());
+        cardInner.setOpaque(false);
+
+        GridBagConstraints cc = new GridBagConstraints();
+        cc.gridx = 0;
+        cc.weightx = 1.0;
+        cc.fill = GridBagConstraints.HORIZONTAL;
+        cc.anchor = GridBagConstraints.NORTHWEST;
+
+        // Top Question Header: Q1 Marigold pill + Marks pill
+        JPanel qTop = new JPanel(new BorderLayout(UIUtil.SPACE_MD, 0));
+        qTop.setOpaque(false);
+        qTop.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, UIUtil.BORDER),
+                BorderFactory.createEmptyBorder(0, 0, UIUtil.SPACE_MD, 0)));
+
+        JPanel titleLeft = new JPanel(new FlowLayout(FlowLayout.LEFT, UIUtil.SPACE_SM, 0));
+        titleLeft.setOpaque(false);
+        titleLeft.add(UIUtil.badge("Q" + (currentIndex + 1), UIUtil.WARNING_LIGHT, UIUtil.WARNING_TEXT));
 
         JLabel qNumberLabel = new JLabel("Question " + (currentIndex + 1) + " of " + questions.size());
         qNumberLabel.setFont(UIUtil.subTitleFont());
         qNumberLabel.setForeground(UIUtil.TEXT);
-        qTop.add(qNumberLabel, BorderLayout.WEST);
+        qNumberLabel.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 10));
+        titleLeft.add(qNumberLabel);
+        qTop.add(titleLeft, BorderLayout.WEST);
 
-        JLabel marksBadge = UIUtil.badge(question.getMarks() + " Mark" + (question.getMarks() > 1 ? "s" : ""),
-                new Color(0xDB, 0xEA, 0xFE), UIUtil.ACCENT);
+        JLabel marksBadge = UIUtil.badge(
+                question.getMarks() + " Mark" + (question.getMarks() > 1 ? "s" : ""),
+                UIUtil.ACCENT_SOFT, UIUtil.ACCENT_HOVER);
         qTop.add(marksBadge, BorderLayout.EAST);
-        card.add(qTop, BorderLayout.NORTH);
 
-        // Center: Question text & Options
-        JPanel qCenter = new JPanel();
-        qCenter.setLayout(new BoxLayout(qCenter, BoxLayout.Y_AXIS));
-        qCenter.setBackground(Color.WHITE);
+        cc.gridy = 0;
+        cc.insets = new Insets(0, 0, UIUtil.SPACE_LG, 0);
+        cardInner.add(qTop, cc);
 
-        JLabel qText = new JLabel("<html><body style='width:680px; font-family: Segoe UI; font-size: 14pt; line-height: 1.4;'>"
-                + question.getText() + "</body></html>");
-        qText.setFont(UIUtil.normalFont());
+        // Prompt
+        JTextArea qText = createWrappingTextArea(question.getText(), 76);
+        qText.setFont(UIUtil.normalFont().deriveFont(15.5f));
         qText.setForeground(UIUtil.TEXT);
-        qCenter.add(qText);
-        qCenter.add(Box.createVerticalStrut(18));
+        qText.setOpaque(false);
+        qText.setBorder(null);
 
-        // Options: Styled card-like rows
-        optionsPanel = new JPanel();
-        optionsPanel.setLayout(new BoxLayout(optionsPanel, BoxLayout.Y_AXIS));
-        optionsPanel.setBackground(Color.WHITE);
+        cc.gridy = 1;
+        cc.insets = new Insets(0, 0, UIUtil.SPACE_LG, 0);
+        cardInner.add(qText, cc);
+
+        // Interactive OptionCardButtons
+        optionsPanel = new JPanel(new GridBagLayout());
+        optionsPanel.setOpaque(false);
         currentOptionGroup = new ButtonGroup();
 
-        long selected = selectedAnswers.getOrDefault(question.getId(), -1L);
+        GridBagConstraints oc = new GridBagConstraints();
+        oc.gridx = 0;
+        oc.weightx = 1.0;
+        oc.fill = GridBagConstraints.HORIZONTAL;
+        oc.anchor = GridBagConstraints.NORTHWEST;
 
-        for (Option option : question.getOptions()) {
-            JPanel optionRow = createOptionCard(option, option.getId() == selected);
-            optionsPanel.add(optionRow);
-            optionsPanel.add(Box.createVerticalStrut(8));
+        long selected = selectedAnswers.getOrDefault(question.getId(), -1L);
+        List<Option> opts = question.getOptions();
+        for (int i = 0; i < opts.size(); i++) {
+            Option option = opts.get(i);
+            UIUtil.OptionCardButton optionCard = createOptionCard(option, option.getId() == selected);
+            oc.gridy = i;
+            oc.insets = new Insets(0, 0, i < opts.size() - 1 ? 10 : 0, 0);
+            optionsPanel.add(optionCard, oc);
         }
 
-        qCenter.add(optionsPanel);
-        card.add(qCenter, BorderLayout.CENTER);
+        cc.gridy = 2;
+        cc.insets = new Insets(0, 0, 0, 0);
+        cardInner.add(optionsPanel, cc);
+
+        cc.gridy = 3;
+        cc.weighty = 1.0;
+        cc.fill = GridBagConstraints.BOTH;
+        JPanel spacer = new JPanel();
+        spacer.setOpaque(false);
+        cardInner.add(spacer, cc);
+
+        JScrollPane cardScroll = new JScrollPane(
+                cardInner,
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
+                JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        cardScroll.setBorder(null);
+        cardScroll.getViewport().setBackground(UIUtil.SURFACE);
+        outerCard.add(cardScroll, BorderLayout.CENTER);
 
         questionContent.removeAll();
-        questionContent.add(new JScrollPane(card), BorderLayout.CENTER);
+        questionContent.add(outerCard, BorderLayout.CENTER);
         questionContent.revalidate();
         questionContent.repaint();
 
@@ -394,35 +680,17 @@ public class QuizAttemptPanel extends JPanel {
         refreshPaletteState();
     }
 
-    /** Creates a card-style option row with visual selection feedback. */
-    private JPanel createOptionCard(Option option, boolean isSelected) {
-        JPanel row = new JPanel(new BorderLayout(10, 0));
-        row.setCursor(new Cursor(Cursor.HAND_CURSOR));
-
-        JRadioButton radio = new JRadioButton();
-        radio.setOpaque(false);
-        radio.setFocusPainted(false);
-        radio.putClientProperty("optionId", option.getId());
-
-        JLabel textLabel = new JLabel("<html><b>(" + option.getLetter() + ")</b> &nbsp; "
-                + option.getOptionText() + "</html>");
-        textLabel.setFont(UIUtil.normalFont());
-
-        row.add(radio, BorderLayout.WEST);
-        row.add(textLabel, BorderLayout.CENTER);
-
-        // Apply distinct styling based on selection
-        applyOptionCardStyle(row, textLabel, isSelected);
-
-        if (isSelected) {
-            radio.setSelected(true);
-        }
+    /** Creates an OptionCardButton while preserving ButtonGroup & clientProperty("optionId"). */
+    private UIUtil.OptionCardButton createOptionCard(Option option, boolean isSelected) {
+        UIUtil.OptionCardButton card = new UIUtil.OptionCardButton(
+                option.getLetter(), option.getOptionText(), option.getId(), isSelected);
+        JRadioButton radio = card.getRadioButton();
         currentOptionGroup.add(radio);
 
         MouseAdapter clickHandler = new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent e) {
-                if (!submitted) {
+                if (attemptActive && !submissionClaimed.get()) {
                     radio.setSelected(true);
                     updateAllOptionStyles();
                     rememberSelection();
@@ -432,43 +700,63 @@ public class QuizAttemptPanel extends JPanel {
 
             @Override
             public void mouseEntered(MouseEvent e) {
-                if (!submitted && !radio.isSelected()) {
-                    row.setBackground(new Color(0xF8, 0xFA, 0xFC));
+                if (attemptActive && !submissionClaimed.get()) {
+                    card.setHovered(true);
                 }
             }
 
             @Override
             public void mouseExited(MouseEvent e) {
-                if (!submitted && !radio.isSelected()) {
-                    row.setBackground(Color.WHITE);
+                if (card.getMousePosition(true) == null) {
+                    card.setHovered(false);
                 }
             }
         };
 
-        row.addMouseListener(clickHandler);
+        card.addMouseListener(clickHandler);
+        card.getTextArea().addMouseListener(clickHandler);
+        for (Component sub : card.getComponents()) {
+            sub.addMouseListener(clickHandler);
+        }
         radio.addActionListener(e -> {
             updateAllOptionStyles();
             rememberSelection();
             refreshPaletteState();
         });
 
-        return row;
+        return card;
     }
 
-    private void applyOptionCardStyle(JPanel row, JLabel textLabel, boolean isSelected) {
-        if (isSelected) {
-            row.setBackground(new Color(0xEF, 0xF6, 0xFF));
-            row.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(UIUtil.ACCENT, 2),
-                    BorderFactory.createEmptyBorder(10, 14, 10, 14)));
-            textLabel.setForeground(UIUtil.PRIMARY);
-        } else {
-            row.setBackground(Color.WHITE);
-            row.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(UIUtil.BORDER, 1),
-                    BorderFactory.createEmptyBorder(10, 14, 10, 14)));
-            textLabel.setForeground(UIUtil.TEXT);
+    private void clearCurrentSelection() {
+        if (!attemptActive || submissionClaimed.get() || currentQuiz == null || currentIndex >= questions.size()) {
+            return;
         }
+        currentOptionGroup.clearSelection();
+        selectedAnswers.remove(questions.get(currentIndex).getId());
+        updateAllOptionStyles();
+        refreshPaletteState();
+    }
+
+    /** Creates a JTextArea whose preferred height tracks viewport width cleanly. */
+    private JTextArea createWrappingTextArea(String text, int horizontalOverheadPx) {
+        JTextArea area = new JTextArea(text) {
+            @Override
+            public Dimension getPreferredSize() {
+                int containerWidth = getParent() != null && getParent().getWidth() > 100
+                        ? getParent().getWidth() - 18
+                        : Math.max(questionContent.getWidth() - horizontalOverheadPx, 200);
+                if (getSize().width != containerWidth) {
+                    setSize(new Dimension(containerWidth, Short.MAX_VALUE));
+                }
+                Dimension pref = super.getPreferredSize();
+                return new Dimension(Math.min(pref.width, 180), pref.height);
+            }
+        };
+        area.setLineWrap(true);
+        area.setWrapStyleWord(true);
+        area.setEditable(false);
+        area.setFocusable(false);
+        return area;
     }
 
     private void updateAllOptionStyles() {
@@ -476,22 +764,14 @@ public class QuizAttemptPanel extends JPanel {
             return;
         }
         for (Component c : optionsPanel.getComponents()) {
-            if (c instanceof JPanel card) {
-                JRadioButton radio = null;
-                JLabel label = null;
-                for (Component sub : card.getComponents()) {
-                    if (sub instanceof JRadioButton r) radio = r;
-                    if (sub instanceof JLabel l) label = l;
-                }
-                if (radio != null && label != null) {
-                    applyOptionCardStyle(card, label, radio.isSelected());
-                }
+            if (c instanceof UIUtil.OptionCardButton card) {
+                card.refreshVisualState();
             }
         }
     }
 
     private void navigate(int direction) {
-        if (submitted) {
+        if (!attemptActive || submissionClaimed.get()) {
             return;
         }
         rememberSelection();
@@ -510,10 +790,12 @@ public class QuizAttemptPanel extends JPanel {
         long chosen = -1L;
 
         for (Component c : optionsPanel.getComponents()) {
-            if (c instanceof JPanel card) {
-                for (Component sub : card.getComponents()) {
-                    if (sub instanceof JRadioButton radio && radio.isSelected()) {
-                        chosen = (Long) radio.getClientProperty("optionId");
+            if (c instanceof UIUtil.OptionCardButton card) {
+                JRadioButton radio = card.getRadioButton();
+                if (radio.isSelected()) {
+                    Object rawOptionId = radio.getClientProperty("optionId");
+                    if (rawOptionId instanceof Number num) {
+                        chosen = num.longValue();
                     }
                 }
             }
@@ -531,12 +813,13 @@ public class QuizAttemptPanel extends JPanel {
      * Prevents duplicate submissions and asks confirmation before manual submission.
      */
     private void submitQuiz(boolean timedOut) {
-        if (submitted || currentQuiz == null) {
+        if (!attemptActive || submissionClaimed.get() || currentQuiz == null) {
             return;
         }
 
+        rememberSelection();
+
         if (!timedOut) {
-            rememberSelection();
             int total = questions.size();
             int answered = selectedAnswers.size();
             int unanswered = total - answered;
@@ -548,18 +831,28 @@ public class QuizAttemptPanel extends JPanel {
                     + (unanswered > 0 ? "You have " + unanswered + " unanswered question(s).\n" : "")
                     + "Are you sure you want to finish and submit?";
 
-            if (!UIUtil.confirm(this, confirmMsg)) {
+            if (!confirmManualSubmission(confirmMsg)) {
+                return;
+            }
+            if (!attemptActive || submissionClaimed.get()) {
                 return;
             }
         }
 
-        submitted = true;
+        if (!submissionClaimed.compareAndSet(false, true)) {
+            return;
+        }
+
+        attemptActive = false;
+        attemptSessionId++;
         submitButton.setEnabled(false);
         prevButton.setEnabled(false);
         nextButton.setEnabled(false);
+        clearButton.setEnabled(false);
 
         if (timer != null) {
             timer.stop();
+            timer = null;
         }
 
         List<Answer> answers = new ArrayList<>();
@@ -567,24 +860,203 @@ public class QuizAttemptPanel extends JPanel {
             answers.add(new Answer(question.getId(), selectedAnswers.getOrDefault(question.getId(), -1L)));
         }
 
-        long timeTaken = (System.currentTimeMillis() - startedAtMillis) / 1000;
-        if (timedOut) {
-            timeTaken = currentQuiz.getDurationMinutes() * 60L;
+        long allowedSeconds = currentQuiz.getDurationMinutes() * 60L;
+        long timeTaken = Math.max(0L, (System.currentTimeMillis() - startedAtMillis) / 1000);
+        boolean effectiveTimedOut = attemptTimerEnabled && timedOut;
+        if (effectiveTimedOut) {
+            timeTaken = allowedSeconds;
+        }
+
+        Result persistedResult = null;
+        boolean submittedAsTimedOut = effectiveTimedOut;
+
+        try {
+            try {
+                persistedResult = resultService.submitTokenizedAttempt(currentQuiz, questions,
+                        participant.getId(), participant.getName(), answers,
+                        timeTaken, effectiveTimedOut, currentSubmissionToken);
+            } catch (TimeExpiredException e) {
+                submittedAsTimedOut = true;
+                persistedResult = resultService.submitTokenizedAttempt(currentQuiz, questions,
+                        participant.getId(), participant.getName(), answers,
+                        allowedSeconds, true, currentSubmissionToken);
+            }
+            if (persistedResult == null) {
+                throw new IllegalStateException("Submission completed without a Result object.");
+            }
+        } catch (TimeExpiredException | InvalidQuizException | DatabaseException e) {
+            restoreAttemptAfterPreCommitFailure("Submission failed:\n" + e.getMessage());
+            return;
+        } catch (RuntimeException ex) {
+            System.err.println("[QuizAttemptPanel] Unexpected error during submission: " + ex.getMessage());
+            ex.printStackTrace(System.err);
+            boolean committed = resultService.isSubmissionCompleted(
+                    participant.getId(), currentQuiz.getId(), currentSubmissionToken);
+            if (!committed) {
+                restoreAttemptAfterPreCommitFailure("Unexpected submission error:\n" + ex.getMessage());
+                return;
+            }
+            recoverToAttemptsAfterPostCommitError();
+            return;
+        }
+
+        if (dashboard == null) {
+            return;
+        }
+
+        boolean resultDisplayed = false;
+        Map<Integer, Long> answersSnapshot = new HashMap<>(selectedAnswers);
+        try {
+            dashboard.showResult(persistedResult, currentQuiz, questions, answersSnapshot);
+            resultDisplayed = true;
+        } catch (RuntimeException ex) {
+            System.err.println("[QuizAttemptPanel] Failed to render ResultPanel after DB commit: " + ex.getMessage());
+            ex.printStackTrace(System.err);
         }
 
         try {
-            Result result = resultService.submitAttempt(currentQuiz, questions,
-                    participant.getId(), participant.getName(), answers, timeTaken, timedOut);
-            dashboard.showResult(result, currentQuiz, questions, selectedAnswers);
             dashboard.refreshStatistics();
-        } catch (TimeExpiredException e) {
-            UIUtil.info(this, e.getMessage());
-        } catch (InvalidQuizException | DatabaseException e) {
-            UIUtil.error(this, "Submission failed:\n" + e.getMessage());
-            submitted = false;
-            submitButton.setEnabled(true);
-            prevButton.setEnabled(currentIndex > 0);
-            nextButton.setEnabled(currentIndex < questions.size() - 1);
+        } catch (RuntimeException ex) {
+            System.err.println("[QuizAttemptPanel] Failed to refresh dashboard statistics after submission: " + ex.getMessage());
+            ex.printStackTrace(System.err);
+        }
+
+        if (!resultDisplayed) {
+            recoverToAttemptsAfterPostCommitError();
+            return;
+        }
+
+        if (submittedAsTimedOut) {
+            dashboard.setStatus("Time limit reached — quiz was automatically submitted.");
+            showNonBlockingNotice("Time Expired",
+                    "Time limit reached! Your quiz has been automatically submitted.");
+        }
+    }
+
+    private void restoreAttemptAfterPreCommitFailure(String message) {
+        UIUtil.error(this, message);
+        submissionClaimed.set(false);
+        attemptActive = true;
+        submitButton.setEnabled(true);
+        prevButton.setEnabled(currentIndex > 0);
+        nextButton.setEnabled(currentIndex < questions.size() - 1);
+        clearButton.setEnabled(selectedAnswers.containsKey(questions.get(currentIndex).getId()));
+    }
+
+    private void recoverToAttemptsAfterPostCommitError() {
+        try {
+            dashboard.showCard("attempts");
+        } catch (RuntimeException navEx) {
+            System.err.println("[QuizAttemptPanel] Failed fallback navigation to My Attempts: " + navEx.getMessage());
+            navEx.printStackTrace(System.err);
+        }
+        UIUtil.error(dashboard,
+                "Your quiz submission was saved to your account, but the result summary screen could not be displayed.\n"
+                        + "You can open your saved result from My Attempts.");
+    }
+
+    private boolean confirmManualSubmission(String message) {
+        JOptionPane pane = new JOptionPane(
+                message, JOptionPane.QUESTION_MESSAGE, JOptionPane.YES_NO_OPTION);
+        JDialog dialog = pane.createDialog(this, "Confirm Action");
+        activeConfirmDialog = dialog;
+        try {
+            dialog.setVisible(true);
+        } finally {
+            if (activeConfirmDialog == dialog) {
+                activeConfirmDialog = null;
+            }
+            dialog.dispose();
+        }
+        Object value = pane.getValue();
+        return value instanceof Integer choice && choice == JOptionPane.YES_OPTION;
+    }
+
+    private void disposeActiveConfirmDialog() {
+        JDialog dialog = activeConfirmDialog;
+        if (dialog != null) {
+            activeConfirmDialog = null;
+            dialog.dispose();
+        }
+    }
+
+    private void showNonBlockingNotice(String title, String message) {
+        Window owner = SwingUtilities.getWindowAncestor(this);
+        JOptionPane pane = new JOptionPane(message, JOptionPane.INFORMATION_MESSAGE);
+        JDialog notice = pane.createDialog(owner, title);
+        notice.setModal(false);
+        notice.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        Timer autoClose = new Timer(5000, e -> notice.dispose());
+        autoClose.setRepeats(false);
+        notice.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosed(WindowEvent e) {
+                autoClose.stop();
+            }
+        });
+        autoClose.start();
+        notice.setVisible(true);
+    }
+
+    /** Crisp geometric swatch icon for the navigator legend. */
+    private static final class SwatchIcon implements Icon {
+        private final int size;
+        private final Color fill;
+        private final Color stroke;
+
+        private SwatchIcon(int size, Color fill, Color stroke) {
+            this.size = size;
+            this.fill = fill;
+            this.stroke = stroke;
+        }
+
+        @Override
+        public void paintIcon(Component c, Graphics g, int x, int y) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setColor(fill);
+            g2.fillRoundRect(x, y, size, size, 4, 4);
+            g2.setColor(stroke);
+            g2.drawRoundRect(x, y, size - 1, size - 1, 4, 4);
+            g2.dispose();
+        }
+
+        @Override
+        public int getIconWidth() {
+            return size;
+        }
+
+        @Override
+        public int getIconHeight() {
+            return size;
+        }
+    }
+
+    /** Tracks JScrollPane viewport width so long questions and options wrap cleanly. */
+    private static final class ViewportWidthPanel extends JPanel implements Scrollable {
+        @Override
+        public Dimension getPreferredScrollableViewportSize() {
+            return getPreferredSize();
+        }
+
+        @Override
+        public int getScrollableUnitIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return 16;
+        }
+
+        @Override
+        public int getScrollableBlockIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return 48;
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportWidth() {
+            return true;
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportHeight() {
+            return false;
         }
     }
 }

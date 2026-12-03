@@ -1,12 +1,24 @@
 package com.quizplatform;
 
 import com.quizplatform.exception.InvalidLoginException;
+import com.quizplatform.exception.InvalidQuizException;
+import com.quizplatform.gui.QuestionManagementPanel;
+import com.quizplatform.gui.UIUtil;
 import com.quizplatform.model.Participant;
 import com.quizplatform.model.Role;
 import com.quizplatform.util.PasswordUtil;
 import com.quizplatform.util.ValidationUtil;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import javax.swing.Icon;
+import javax.swing.JButton;
+import javax.swing.JPanel;
+import javax.swing.JTable;
+import javax.swing.table.TableCellRenderer;
+import java.awt.Component;
+import java.awt.image.BufferedImage;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -83,5 +95,69 @@ class ValidationAndExceptionTest {
         assertTrue(participant.isLoggedIn());
         participant.logout();
         assertFalse(participant.isLoggedIn());
+    }
+
+    @Test
+    @DisplayName("UIUtil.escapeHtml() escapes generics, operators, and quotes safely")
+    void uiUtilEscapeHtmlWorks() {
+        assertEquals("", UIUtil.escapeHtml(null));
+        assertEquals("List&lt;Integer&gt; &amp;&amp; x &lt; 5 &amp;&amp; y &gt; 0",
+                UIUtil.escapeHtml("List<Integer> && x < 5 && y > 0"));
+        assertEquals("&quot;hello&quot; &#39;T&#39;",
+                UIUtil.escapeHtml("\"hello\" 'T'"));
+    }
+
+    @Test
+    @DisplayName("QuestionManagementPanel.buildQuestion() validates correct option selection and non-blank option text")
+    void buildQuestionValidatesCorrectSelection() {
+        assertThrows(InvalidQuizException.class, () -> QuestionManagementPanel.buildQuestion(
+                1, 0, "Sample question", 1, "", List.of("A", "B", "C", "D"), -1));
+        assertThrows(InvalidQuizException.class, () -> QuestionManagementPanel.buildQuestion(
+                1, 0, "Sample question", 1, "", List.of("A", "", "C", "D"), 1));
+    }
+
+    @Test
+    @DisplayName("UIUtil Scholar Studio helpers: vector icons, initials, renderers, sections, and buttons")
+    void uiUtilDesignSystemHelpersWork() {
+        assertEquals("SA", UIUtil.extractInitials("System Admin"));
+        assertEquals("DE", UIUtil.extractInitials("Demo"));
+        assertEquals("?", UIUtil.extractInitials("   "));
+
+        // Paint every IconType onto a BufferedImage to verify Graphics2D safety
+        BufferedImage canvas = new BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB);
+        var g = canvas.createGraphics();
+        try {
+            for (UIUtil.IconType type : UIUtil.IconType.values()) {
+                Icon icon = UIUtil.vectorIcon(type, 16, UIUtil.PRIMARY);
+                assertEquals(16, icon.getIconWidth());
+                assertEquals(16, icon.getIconHeight());
+                icon.paintIcon(null, g, 0, 0);
+            }
+        } finally {
+            g.dispose();
+        }
+
+        // FontMetrics button sizing scales with label length
+        JButton shortBtn = UIUtil.primaryButton("OK");
+        JButton longBtn = UIUtil.primaryButton("Save Quiz Draft and Continue");
+        assertTrue(longBtn.getPreferredSize().width > shortBtn.getPreferredSize().width);
+        assertEquals(UIUtil.BUTTON_HEIGHT, shortBtn.getPreferredSize().height);
+
+        // Shared section headers, empty state, and table renderers
+        JPanel numbered = UIUtil.numberedSectionHeader("01", "Quiz Catalog", "Subtitle", null);
+        assertTrue(numbered.getComponentCount() > 0);
+        JPanel empty = UIUtil.emptyState("No Quizzes", "Create one to get started");
+        assertTrue(empty.getComponentCount() > 0);
+
+        JTable table = UIUtil.readOnlyTable(UIUtil.emptyModel("Status", "Score"));
+        TableCellRenderer statusRenderer = UIUtil.statusBadgeRenderer();
+        Component statusCell = statusRenderer.getTableCellRendererComponent(table, "APPROVED", false, false, 0, 0);
+        assertEquals(UIUtil.SURFACE, statusCell.getBackground());
+        Component selectedCell = statusRenderer.getTableCellRendererComponent(table, "PENDING_APPROVAL", true, false, 1, 0);
+        assertEquals(UIUtil.SELECTED_ROW, selectedCell.getBackground());
+
+        TableCellRenderer pctRenderer = UIUtil.percentageBadgeRenderer(60.0);
+        Component pctCell = pctRenderer.getTableCellRendererComponent(table, "80.0%", false, false, 1, 1);
+        assertEquals(UIUtil.ZEBRA_ROW, pctCell.getBackground());
     }
 }

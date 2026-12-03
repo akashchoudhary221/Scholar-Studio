@@ -4,6 +4,7 @@ import com.quizplatform.exception.DatabaseException;
 import com.quizplatform.model.Feedback;
 import com.quizplatform.model.Result;
 import com.quizplatform.service.ResultService;
+import com.quizplatform.service.SystemSettingsService;
 
 import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServlet;
@@ -16,14 +17,14 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 /**
- * Performance history of the logged-in participant.
- *   GET /result          -> table of all previous attempts
- *   GET /result?id=12    -> full report of one result (ScoreService.generateReport)
+ * Scholar Studio performance history & detailed report servlet (/result).
+ * Preserves GET /result, GET /result?id=12, direct lookup via getResultById,
+ * participant ownership enforcement, and dynamic pass percentage.
  */
 @WebServlet(name = "ResultServlet", urlPatterns = {"/result"})
 public class ResultServlet extends HttpServlet {
 
-    private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm");
+    private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm");
 
     private final ResultService resultService = new ResultService();
 
@@ -42,7 +43,7 @@ public class ResultServlet extends HttpServlet {
         String idParameter = request.getParameter("id");
         if (idParameter != null) {
             try {
-                renderDetail(request, out, request.getContextPath(), Integer.parseInt(idParameter), userId);
+                renderDetail(request, response, out, request.getContextPath(), Integer.parseInt(idParameter), userId);
                 return;
             } catch (NumberFormatException e) {
                 response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid result id");
@@ -50,85 +51,117 @@ public class ResultServlet extends HttpServlet {
             }
         }
 
-        // History Table
         StringBuilder rows = new StringBuilder();
+        boolean hasResults = false;
+        String errorBlock = "";
         try {
             List<Result> results = resultService.getHistory(userId);
-            if (results.isEmpty()) {
-                rows.append("<tr><td colspan=\"6\" style=\"text-align:center; color:var(--text-muted);\">You have not attempted any quizzes yet.</td></tr>");
-            }
+            hasResults = !results.isEmpty();
             for (Result result : results) {
-                boolean passed = result.getPercentage() >= 60.0;
-                String badge = passed ? "<span class=\"badge badge-approved\">" + result.getPercentage() + "%</span>"
-                        : "<span class=\"badge badge-rejected\">" + result.getPercentage() + "%</span>";
+                boolean passed = result.isPassed();
+                String pctBadge = passed
+                        ? "<span class=\"badge badge-pass mono\">" + String.format("%.1f%%", result.getPercentage()) + "</span>"
+                        : "<span class=\"badge badge-fail mono\">" + String.format("%.1f%%", result.getPercentage()) + "</span>";
+                String statusBadge = passed
+                        ? "<span class=\"badge badge-pass\">PASS</span>"
+                        : "<span class=\"badge badge-fail\">FAIL</span>";
 
                 rows.append("<tr>")
-                        .append("<td>#").append(result.getId()).append("</td>")
-                        .append("<td><b>").append(WebPages.escape(result.getQuizTitle())).append("</b></td>")
-                        .append("<td>").append(result.getSubmittedAt() == null ? "-" : DATE_FORMAT.format(result.getSubmittedAt())).append("</td>")
-                        .append("<td>").append(result.getObtainedMarks()).append(" / ").append(result.getTotalMarks()).append("</td>")
-                        .append("<td>").append(badge).append("</td>")
-                        .append("<td><a class=\"button secondary\" href=\"").append(request.getContextPath())
-                        .append("/result?id=").append(result.getId()).append("\">🔍 View Report</a></td>")
+                        .append("<td class=\"mono\">#").append(result.getId()).append("</td>")
+                        .append("<td><strong>").append(WebPages.escape(result.getQuizTitle())).append("</strong></td>")
+                        .append("<td class=\"mono\">").append(result.getSubmittedAt() == null ? "-" : DATE_FORMAT.format(result.getSubmittedAt())).append("</td>")
+                        .append("<td class=\"mono\">").append(result.getObtainedMarks()).append(" / ").append(result.getTotalMarks()).append("</td>")
+                        .append("<td>").append(pctBadge).append("</td>")
+                        .append("<td>").append(statusBadge).append("</td>")
+                        .append("<td><a class=\"button secondary small\" href=\"").append(request.getContextPath())
+                        .append("/result?id=").append(result.getId()).append("\">View Report</a></td>")
                         .append("</tr>");
             }
         } catch (DatabaseException e) {
-            rows.append("<tr><td colspan=\"6\">").append(WebPages.escape(e.getMessage())).append("</td></tr>");
+            errorBlock = WebPages.alert("error", e.getMessage());
         }
 
-        String body = "<section class=\"card\">"
-                + "<div class=\"card-header\">"
-                + "  <div>"
-                + "    <h2>My Assessment History</h2>"
-                + "    <p class=\"subtitle\" style=\"margin-bottom:0;\">Review previous evaluation scores, percentage analytics, and instructor feedback</p>"
-                + "  </div>"
-                + "  <a class=\"button\" href=\"" + request.getContextPath() + "/quiz\">Take a Quiz Now</a>"
-                + "</div>"
-                + "<table><thead><tr><th>ID</th><th>Quiz Title</th><th>Submission Date</th>"
-                + "<th>Marks Obtained</th><th>Score %</th><th>Action</th></tr></thead><tbody>"
-                + rows
-                + "</tbody></table>"
+        String tableContent = hasResults
+                ? WebPages.tableWrap("<table><thead><tr><th>ID</th><th>Quiz Title</th><th>Submitted</th>"
+                        + "<th>Marks</th><th>Score %</th><th>Outcome</th><th>Action</th></tr></thead><tbody>"
+                        + rows + "</tbody></table>")
+                : WebPages.emptyState("No Attempts Recorded Yet",
+                        "Select an approved quiz from the catalog to record your first evaluation.");
+
+        String body = "<section class=\"card card-accent-participant\">"
+                + WebPages.sectionHeader("01", "My Attempt History",
+                        "Review chronological evaluation scores, pass/fail outcomes, and instructor comments",
+                        "<a class=\"button\" href=\"" + request.getContextPath() + "/quiz\">Take a Quiz</a>")
+                + errorBlock
+                + tableContent
                 + "</section>";
 
         out.print(WebPages.page(request, "My Results", body));
     }
 
-    private void renderDetail(HttpServletRequest request, PrintWriter out, String context, int resultId, int userId)
+    private void renderDetail(HttpServletRequest request, HttpServletResponse response,
+                              PrintWriter out, String context, int resultId, int userId)
             throws IOException {
         try {
-            Result result = resultService.getAllResults().stream()
-                    .filter(r -> r.getId() == resultId && r.getParticipantId() == userId)
-                    .findFirst().orElse(null);
-            if (result == null) {
+            Result result = resultService.getResultById(resultId);
+            if (result == null || result.getParticipantId() != userId) {
+                response.setStatus(HttpServletResponse.SC_NOT_FOUND);
                 out.print(WebPages.page(request, "Not Found",
                         WebPages.alert("error", "The requested assessment result could not be found.")));
                 return;
             }
 
+            boolean passed = result.isPassed();
+            double threshold = resultService.getPassPercentage();
+            double pctClamped = Math.max(0.0, Math.min(100.0, result.getPercentage()));
+            String outcomeBadge = passed
+                    ? "<span class=\"badge badge-pass\">PASSED</span>"
+                    : "<span class=\"badge badge-fail\">FAILED</span>";
+
             StringBuilder feedbackHtml = new StringBuilder();
             List<Feedback> feedbackList = resultService.getFeedbackForResult(result.getId());
-            if (!feedbackList.isEmpty()) {
-                feedbackHtml.append("<div style=\"margin: 18px 0; padding: 14px 18px; background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius-sm);\">")
-                        .append("<h4 style=\"margin-bottom: 8px;\">Faculty Comments & Personalized Guidance</h4>");
+            feedbackHtml.append("<div style=\"margin-top:20px;\">")
+                    .append(WebPages.sectionHeader("02", "Instructor Feedback",
+                            "Personalized comments from faculty authors or administrators", null));
+            if (feedbackList.isEmpty()) {
+                feedbackHtml.append(WebPages.emptyState("No Instructor Feedback Yet",
+                        "Feedback comments submitted for this evaluation will appear here."));
+            } else {
                 for (Feedback feedback : feedbackList) {
-                    feedbackHtml.append("<p style=\"margin: 4px 0;\">&bull; \"<b>").append(WebPages.escape(feedback.getComment()))
-                            .append("</b>\" &mdash; <span style=\"color:var(--text-muted);\">by ")
-                            .append(WebPages.escape(feedback.getCommentedByName())).append("</span></p>");
+                    feedbackHtml.append("<div class=\"feedback-note\">")
+                            .append("<div class=\"meta\">")
+                            .append(WebPages.escape(feedback.getCommentedByName() == null ? "Instructor" : feedback.getCommentedByName()))
+                            .append(" &bull; ")
+                            .append(feedback.getCreatedAt() == null ? "-" : DATE_FORMAT.format(feedback.getCreatedAt()))
+                            .append("</div>")
+                            .append("<p>").append(WebPages.escape(feedback.getComment())).append("</p>")
+                            .append("</div>");
                 }
-                feedbackHtml.append("</div>");
             }
+            feedbackHtml.append("</div>");
 
-            String body = "<section class=\"card\">"
-                    + "<div class=\"card-header\">"
-                    + "  <div>"
-                    + "    <h2>Performance Report: " + WebPages.escape(result.getQuizTitle()) + "</h2>"
-                    + "    <p class=\"subtitle\" style=\"margin-bottom:0;\">Participant: <b>" + WebPages.escape(result.getParticipantName()) + "</b></p>"
-                    + "  </div>"
-                    + "  <a class=\"button secondary\" href=\"" + context + "/result\">&larr; Back to History</a>"
+            String body = "<section class=\"card " + (passed ? "card-accent-success" : "card-accent-danger") + "\">"
+                    + WebPages.sectionHeader("01", "Performance Report: " + result.getQuizTitle(),
+                            "Participant: " + result.getParticipantName()
+                                    + "  •  Submitted: " + (result.getSubmittedAt() == null ? "-" : DATE_FORMAT.format(result.getSubmittedAt())),
+                            outcomeBadge)
+                    + "<div class=\"score-hero-row\">"
+                    + "  <span class=\"score-pct " + (passed ? "pass" : "fail") + "\">" + String.format("%.1f%%", result.getPercentage()) + "</span>"
+                    + "  <span class=\"mono\" style=\"font-weight:700;\">" + result.getObtainedMarks() + " / " + result.getTotalMarks() + " Marks</span>"
+                    + "  <span class=\"subtitle\">(Pass threshold: " + SystemSettingsService.formatPercentage(threshold) + "%)</span>"
                     + "</div>"
-                    + "<pre>" + WebPages.escape(resultService.generateReport(result)) + "</pre>"
+                    + "<div class=\"progress-track\"><div class=\"progress-fill " + (passed ? "" : "fail") + "\" style=\"width:" + pctClamped + "%;\"></div></div>"
+                    + "<div class=\"stats\">"
+                    + WebPages.statCard("Correct", result.getCorrectAnswers(), "success")
+                    + WebPages.statCard("Incorrect", result.getIncorrectAnswers(), "danger")
+                    + WebPages.statCard("Unanswered", Math.max(0, result.getTotalQuestions() - result.getAttemptedQuestions()), "warning")
+                    + WebPages.statCard("Time Taken", result.getFormattedTimeTaken(), "primary")
+                    + "</div>"
+                    + (result.getFeedback() != null && !result.getFeedback().isBlank()
+                    ? WebPages.alert("success", result.getFeedback()) : "")
                     + feedbackHtml
-                    + "<div style=\"margin-top: 20px;\">"
+                    + "<div class=\"form-actions\">"
+                    + "  <a class=\"button secondary\" href=\"" + context + "/result\">Back to History</a>"
                     + "  <a class=\"button\" href=\"" + context + "/quiz\">Available Quizzes</a>"
                     + "</div>"
                     + "</section>";

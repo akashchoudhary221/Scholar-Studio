@@ -259,4 +259,81 @@ public final class DatabaseConnection {
         loadConfig();
         return url;
     }
+
+    /**
+     * Immutable result of a live JDBC connectivity check (never contains credentials).
+     */
+    public static final class ConnectionStatus {
+        private final boolean connected;
+        private final String target;
+        private final String message;
+
+        public ConnectionStatus(boolean connected, String target, String message) {
+            this.connected = connected;
+            this.target = target;
+            this.message = message;
+        }
+
+        public boolean isConnected() {
+            return connected;
+        }
+
+        public String getTarget() {
+            return target;
+        }
+
+        public String getMessage() {
+            return message;
+        }
+    }
+
+    /**
+     * Tests database connectivity safely using the configured JDBC parameters.
+     * Never exposes passwords or query parameters in the returned status.
+     */
+    public static ConnectionStatus checkConnection() {
+        loadConfig();
+        String safeTarget = sanitizeUrlForDisplay(url);
+        try (Connection conn = getConnection()) {
+            boolean valid = conn != null && !conn.isClosed() && conn.isValid(2);
+            if (valid) {
+                return new ConnectionStatus(true, safeTarget, "Database connection active");
+            }
+            return new ConnectionStatus(false, safeTarget, "Database connection could not be validated.");
+        } catch (DatabaseException | SQLException e) {
+            return new ConnectionStatus(false, safeTarget, buildFriendlyError(e));
+        }
+    }
+
+    /** Strips credentials and query string from a JDBC URL for safe display. */
+    static String sanitizeUrlForDisplay(String jdbcUrl) {
+        if (jdbcUrl == null || jdbcUrl.isBlank()) {
+            return "unconfigured";
+        }
+        int queryIdx = jdbcUrl.indexOf('?');
+        String clean = queryIdx >= 0 ? jdbcUrl.substring(0, queryIdx) : jdbcUrl;
+        int atIdx = clean.indexOf('@');
+        if (atIdx >= 0) {
+            int schemeEnd = clean.indexOf("://");
+            if (schemeEnd >= 0 && schemeEnd + 3 < atIdx) {
+                clean = clean.substring(0, schemeEnd + 3) + clean.substring(atIdx + 1);
+            }
+        }
+        return clean;
+    }
+
+    private static String buildFriendlyError(Exception e) {
+        String raw = e.getMessage() == null ? "Unknown error" : e.getMessage();
+        String lower = raw.toLowerCase();
+        if (lower.contains("communications link failure") || lower.contains("connection refused")) {
+            return "Cannot reach MySQL server. Make sure MySQL is running on the configured host/port.";
+        }
+        if (lower.contains("unknown database")) {
+            return "Database 'java_quiz_platform' does not exist. Run database/schema.sql first.";
+        }
+        if (lower.contains("access denied")) {
+            return "Database authentication failed. Check db.user and db.password in config.properties.";
+        }
+        return raw;
+    }
 }

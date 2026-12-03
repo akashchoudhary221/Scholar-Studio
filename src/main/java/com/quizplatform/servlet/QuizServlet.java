@@ -10,6 +10,7 @@ import com.quizplatform.model.Quiz;
 import com.quizplatform.model.Result;
 import com.quizplatform.service.QuizService;
 import com.quizplatform.service.ResultService;
+import com.quizplatform.service.SystemSettingsService;
 
 import javax.servlet.ServletException;
 import javax.servlet.annotation.WebServlet;
@@ -19,10 +20,13 @@ import javax.servlet.http.HttpServletResponse;
 import javax.servlet.http.HttpSession;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Web version of the quiz flow:
@@ -34,8 +38,23 @@ import java.util.Map;
 @WebServlet(name = "QuizServlet", urlPatterns = {"/quiz"})
 public class QuizServlet extends HttpServlet {
 
-    private final QuizService quizService = new QuizService();
-    private final ResultService resultService = new ResultService();
+    private final QuizService quizService;
+    private final ResultService resultService;
+    private final SystemSettingsService settingsService;
+
+    public QuizServlet() {
+        this(new SystemSettingsService());
+    }
+
+    private QuizServlet(SystemSettingsService settingsService) {
+        this(new QuizService(), new ResultService(settingsService), settingsService);
+    }
+
+    public QuizServlet(QuizService quizService, ResultService resultService, SystemSettingsService settingsService) {
+        this.quizService = quizService;
+        this.resultService = resultService;
+        this.settingsService = settingsService;
+    }
 
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response)
@@ -70,43 +89,46 @@ public class QuizServlet extends HttpServlet {
         String userName = (String) request.getSession().getAttribute("userName");
 
         StringBuilder rows = new StringBuilder();
+        boolean hasQuizzes = false;
         try {
             List<Quiz> quizzes = quizService.getApprovedQuizzes();
-            if (quizzes.isEmpty()) {
-                rows.append("<tr><td colspan=\"5\" style=\"text-align: center; color: var(--text-muted);\">No approved quizzes available currently.</td></tr>");
-            }
+            hasQuizzes = !quizzes.isEmpty();
             for (Quiz quiz : quizzes) {
                 rows.append("<tr>")
-                        .append("<td>#").append(quiz.getId()).append("</td>")
-                        .append("<td><b>").append(WebPages.escape(quiz.getTitle())).append("</b><br>")
+                        .append("<td class=\"mono\">#").append(quiz.getId()).append("</td>")
+                        .append("<td><strong>").append(WebPages.escape(quiz.getTitle())).append("</strong><br>")
                         .append("<small style=\"color: var(--text-muted);\">").append(WebPages.escape(quiz.getDescription())).append("</small></td>")
-                        .append("<td>").append(quiz.getDurationMinutes()).append(" mins</td>")
-                        .append("<td>").append(quiz.getTotalMarks()).append(" pts</td>")
-                        .append("<td><a class=\"button\" href=\"").append(context)
+                        .append("<td class=\"mono\">").append(quiz.getDurationMinutes()).append(" min</td>")
+                        .append("<td class=\"mono\">").append(quiz.getTotalMarks()).append(" pts</td>")
+                        .append("<td><a class=\"button small\" href=\"").append(context)
                         .append("/quiz?action=attempt&id=").append(quiz.getId())
-                        .append("\">▶ Start Quiz</a></td>")
+                        .append("\">Start Quiz</a></td>")
                         .append("</tr>");
             }
         } catch (DatabaseException e) {
             rows.append("<tr><td colspan=\"5\">")
                     .append(WebPages.escape(e.getMessage())).append("</td></tr>");
+            hasQuizzes = true;
         }
 
-        String body = "<section class=\"card\">"
-                + "<div class=\"card-header\">"
-                + "  <div>"
-                + "    <h2>Available Quizzes</h2>"
-                + "    <p class=\"subtitle\" style=\"margin-bottom:0;\">Welcome back, <b>" + WebPages.escape(String.valueOf(userName)) + "</b> &mdash; select an approved quiz below to begin.</p>"
-                + "  </div>"
-                + "  <a class=\"button secondary\" href=\"" + context + "/result\">View My Past Results</a>"
-                + "</div>"
-                + "<table><thead><tr><th>ID</th><th>Quiz Details</th><th>Duration</th>"
-                + "<th>Total Marks</th><th>Action</th></tr></thead><tbody>"
-                + rows
-                + "</tbody></table>"
-                + "<div style=\"margin-top: 20px; padding: 12px 16px; background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 13px;\">"
-                + "  <p style=\"color: var(--text-muted);\">💡 <b>Notice:</b> You are taking this quiz in real-time. Each approved quiz features automated timing, questions with options A-D, and immediate evaluation.</p>"
-                + "</div>"
+        boolean timerEnabled = settingsService.isTimerEnabled();
+        String noticeText = timerEnabled
+                ? "Timed evaluations run with a live countdown timer, A-D choices, and automatic submission when time expires."
+                : "Countdown timers are currently disabled by platform settings. Approved quizzes run in untimed mode.";
+
+        String catalogBlock = hasQuizzes
+                ? WebPages.tableWrap("<table><thead><tr><th>ID</th><th>Quiz Details</th><th>Duration</th>"
+                        + "<th>Total Marks</th><th>Action</th></tr></thead><tbody>" + rows + "</tbody></table>")
+                : WebPages.emptyState("No Approved Quizzes Available",
+                        "Check back soon once administrators approve newly authored assessments.");
+
+        String body = "<section class=\"card card-accent-participant\">"
+                + WebPages.sectionHeader("01", "Available Quizzes",
+                        "Welcome back, " + String.valueOf(userName) + " — select an approved quiz below to begin",
+                        "<a class=\"button secondary\" href=\"" + context + "/result\">My Attempts</a>")
+                + catalogBlock
+                + "<div class=\"alert warning\" style=\"margin-top: 18px; margin-bottom: 0;\">"
+                + "<span class=\"badge\">INFO</span><span>" + WebPages.escape(noticeText) + "</span></div>"
                 + "</section>";
         out.print(WebPages.page(request, "Available Quizzes", body));
     }
@@ -127,81 +149,113 @@ public class QuizServlet extends HttpServlet {
 
         try {
             Quiz quiz = quizService.getQuizById(quizId);
+            if (quiz == null) {
+                response.sendError(HttpServletResponse.SC_NOT_FOUND, "Quiz not found");
+                return;
+            }
+            if (!quiz.isApproved()) {
+                rejectPost(request, response, out, context, HttpServletResponse.SC_FORBIDDEN,
+                        "Quiz is not approved for participant attempts.");
+                return;
+            }
+            if (!quiz.isApproved()) {
+                response.sendError(HttpServletResponse.SC_FORBIDDEN,
+                        "Quiz is not approved for participant attempts.");
+                return;
+            }
             List<Question> questions = quizService.getQuestionsForQuiz(quizId);
-            if (quiz == null || questions.isEmpty()) {
+            if (questions.isEmpty()) {
                 response.sendError(HttpServletResponse.SC_NOT_FOUND, "Quiz not found or contains no questions");
                 return;
             }
 
             HttpSession session = request.getSession(true);
+            String submissionToken = UUID.randomUUID().toString();
             session.setAttribute("attemptStart_" + quizId, System.currentTimeMillis());
+            session.setAttribute("attemptToken_" + quizId, submissionToken);
 
+            boolean timerEnabled = settingsService.isTimerEnabled();
             int totalSeconds = quiz.getDurationMinutes() * 60;
 
             StringBuilder html = new StringBuilder();
-            html.append("<div id=\"timerBanner\" style=\"position:sticky; top:75px; z-index:40; background:#172554; color:#fff; padding:12px 20px; border-radius:var(--radius-md); margin-bottom:20px; display:flex; justify-content:space-between; align-items:center; box-shadow:var(--shadow-md);\">")
-                    .append("  <div style=\"display:flex; align-items:center; gap:8px;\">")
-                    .append("    <span style=\"font-size:20px;\">⏱️</span>")
-                    .append("    <span style=\"font-weight:600;\">Time Remaining:</span>")
-                    .append("    <span id=\"timerDisplay\" style=\"font-size:20px; font-weight:700; color:#3b82f6; font-family:monospace;\">")
-                    .append(String.format("%02d:00", quiz.getDurationMinutes())).append("</span>")
-                    .append("  </div>")
-                    .append("  <span style=\"font-size:13px; color:#94a3b8;\">⚡ Auto-submits when time expires</span>")
-                    .append("</div>")
-                    .append("<section class=\"card\">")
-                    .append("<div class=\"card-header\">")
-                    .append("  <div>")
-                    .append("    <h2>").append(WebPages.escape(quiz.getTitle())).append("</h2>")
-                    .append("    <p class=\"subtitle\" style=\"margin-bottom:0;\">Duration: <b>").append(quiz.getDurationMinutes())
-                    .append(" minutes</b> &bull; Total Marks: <b>").append(quiz.getTotalMarks()).append(" pts</b> &bull; ")
-                    .append(questions.size()).append(" Questions</p>")
-                    .append("  </div>")
-                    .append("</div>")
-                    .append("<form id=\"quizForm\" method=\"post\" action=\"").append(context).append("/quiz\" onsubmit=\"return confirm('Are you sure you want to submit your quiz?');\">")
-                    .append("<input type=\"hidden\" name=\"quizId\" value=\"").append(quizId).append("\">");
+            if (timerEnabled) {
+                html.append("<div id=\"timerBanner\" class=\"timer-banner\">")
+                        .append("  <div>")
+                        .append("    <strong>Time Remaining: </strong>")
+                        .append("    <span id=\"timerDisplay\" class=\"timer-readout\">")
+                        .append(String.format("%02d:00", quiz.getDurationMinutes())).append("</span>")
+                        .append("  </div>")
+                        .append("  <span id=\"timerNote\" style=\"font-size:12px; color:#CBD5E1;\">Auto-submits automatically when timer expires</span>")
+                        .append("</div>");
+            } else {
+                html.append("<div id=\"timerBanner\" class=\"timer-banner untimed\">")
+                        .append("  <div>")
+                        .append("    <strong>Timer Status: </strong>")
+                        .append("    <span id=\"timerDisplay\" class=\"timer-readout\">Untimed</span>")
+                        .append("  </div>")
+                        .append("  <span style=\"font-size:12px; color:#CBD5E1;\">Timer disabled by system settings &mdash; submit when ready</span>")
+                        .append("</div>");
+            }
+            html.append("<section class=\"card card-accent-participant\">")
+                    .append(WebPages.sectionHeader("01", quiz.getTitle(),
+                            (timerEnabled ? "Duration: " + quiz.getDurationMinutes() + " min  •  " : "Untimed Mode  •  ")
+                                    + "Total Marks: " + quiz.getTotalMarks() + " pts  •  " + questions.size() + " Questions",
+                            null))
+                    .append("<form id=\"quizForm\" method=\"post\" action=\"").append(context).append("/quiz\" onsubmit=\"return confirm('Submit your quiz answers now?');\">")
+                    .append("<input type=\"hidden\" name=\"quizId\" value=\"").append(quizId).append("\">")
+                    .append("<input type=\"hidden\" name=\"submissionToken\" value=\"").append(WebPages.escape(submissionToken)).append("\">");
 
             int number = 1;
             for (Question question : questions) {
                 html.append("<div class=\"question-block\">")
-                        .append("<h3><span>Question ").append(number++).append(" of ").append(questions.size()).append("</span>")
-                        .append("<span class=\"badge badge-approved\">").append(question.getMarks()).append(" Mark(s)</span></h3>")
-                        .append("<p style=\"font-size: 15px; margin-bottom: 14px;\">").append(WebPages.escape(question.getText())).append("</p>")
+                        .append("<div class=\"question-block-head\">")
+                        .append("  <span class=\"mono\" style=\"font-weight:700; color:var(--primary);\">Question ")
+                        .append(number++).append(" of ").append(questions.size()).append("</span>")
+                        .append("  <span class=\"badge badge-participant\">").append(question.getMarks()).append(" Mark(s)</span>")
+                        .append("</div>")
+                        .append("<p style=\"font-size: 15px; margin-bottom: 12px;\">").append(WebPages.escape(question.getText())).append("</p>")
                         .append("<div class=\"options-group\">");
 
                 for (Option option : question.getOptions()) {
                     html.append("<label class=\"option-card\">")
                             .append("<input type=\"radio\" name=\"q_").append(question.getId())
-                            .append("\" value=\"").append(option.getId()).append("\"> ")
-                            .append("<span><b>(").append(option.getLetter()).append(")</b> &nbsp; ")
+                            .append("\" value=\"").append(option.getId()).append("\">")
+                            .append("<span><strong>(").append(option.getLetter()).append(")</strong> ")
                             .append(WebPages.escape(option.getOptionText()))
                             .append("</span></label>");
                 }
                 html.append("</div></div>");
             }
 
-            html.append("<div style=\"margin-top: 24px; display: flex; gap: 12px;\">")
-                    .append("<button type=\"submit\">✔ Submit Quiz Evaluation</button>")
-                    .append("<a class=\"button secondary\" href=\"").append(context).append("/quiz\">Cancel & Return</a>")
+            html.append("<div class=\"form-actions\">")
+                    .append("<button type=\"submit\">Submit Quiz Evaluation</button>")
+                    .append("<a class=\"button secondary\" href=\"").append(context).append("/quiz\">Cancel &amp; Return</a>")
                     .append("</div>")
-                    .append("</form></section>")
-                    .append("<script>")
-                    .append("var timeLeft = ").append(totalSeconds).append(";")
-                    .append("var timerElem = document.getElementById('timerDisplay');")
-                    .append("var formElem = document.getElementById('quizForm');")
-                    .append("var timerInt = setInterval(function() {")
-                    .append("  timeLeft--;")
-                    .append("  if (timeLeft <= 0) {")
-                    .append("    clearInterval(timerInt);")
-                    .append("    alert('Time has expired! Submitting your answers automatically now.');")
-                    .append("    formElem.submit();")
-                    .append("    return;")
-                    .append("  }")
-                    .append("  var m = Math.floor(timeLeft / 60);")
-                    .append("  var s = timeLeft % 60;")
-                    .append("  timerElem.textContent = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;")
-                    .append("  if (timeLeft < 60) { timerElem.style.color = '#ef4444'; }")
-                    .append("}, 1000);")
-                    .append("</script>");
+                    .append("</form></section>");
+
+            if (timerEnabled) {
+                html.append("<script>")
+                        .append("var timeLeft = ").append(totalSeconds).append(";")
+                        .append("var bannerElem = document.getElementById('timerBanner');")
+                        .append("var timerElem = document.getElementById('timerDisplay');")
+                        .append("var noteElem = document.getElementById('timerNote');")
+                        .append("var formElem = document.getElementById('quizForm');")
+                        .append("var timerInt = setInterval(function() {")
+                        .append("  timeLeft--;")
+                        .append("  if (timeLeft <= 0) {")
+                        .append("    clearInterval(timerInt);")
+                        .append("    timerElem.textContent = '00:00';")
+                        .append("    if (noteElem) { noteElem.textContent = 'Time expired — submitting attempt...'; }")
+                        .append("    formElem.submit();")
+                        .append("    return;")
+                        .append("  }")
+                        .append("  var m = Math.floor(timeLeft / 60);")
+                        .append("  var s = timeLeft % 60;")
+                        .append("  timerElem.textContent = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;")
+                        .append("  if (timeLeft <= 60 && bannerElem) { bannerElem.classList.add('low'); }")
+                        .append("}, 1000);")
+                        .append("</script>");
+            }
 
             out.print(WebPages.page(request, "Attempt Quiz: " + quiz.getTitle(), html.toString()));
         } catch (DatabaseException e) {
@@ -233,10 +287,50 @@ public class QuizServlet extends HttpServlet {
         response.setContentType("text/html;charset=UTF-8");
         PrintWriter out = response.getWriter();
 
+        String rawToken = request.getParameter("submissionToken");
+        String submittedToken;
+        try {
+            submittedToken = ResultService.parseValidTokenOrThrow(rawToken);
+        } catch (InvalidQuizException tokenError) {
+            rejectPost(request, response, out, context, HttpServletResponse.SC_BAD_REQUEST,
+                    tokenError.getMessage() + " Please reopen the quiz attempt.");
+            return;
+        }
+
+        Object sessionTokenObj = session.getAttribute("attemptToken_" + quizId);
+        String expectedToken = sessionTokenObj instanceof String token ? token : null;
+        if (expectedToken == null) {
+            if (resultService.isSubmissionCompleted(userId, quizId, submittedToken)) {
+                rejectPost(request, response, out, context, HttpServletResponse.SC_CONFLICT,
+                        "Duplicate submission rejected: this quiz attempt has already been submitted.");
+            } else {
+                rejectPost(request, response, out, context, HttpServletResponse.SC_BAD_REQUEST,
+                        "No active attempt session token was found for this quiz. Please start the quiz again.");
+            }
+            return;
+        }
+        if (!MessageDigest.isEqual(
+                expectedToken.getBytes(StandardCharsets.UTF_8),
+                submittedToken.getBytes(StandardCharsets.UTF_8))) {
+            rejectPost(request, response, out, context, HttpServletResponse.SC_FORBIDDEN,
+                    "Submission rejected: security token does not match the active attempt.");
+            return;
+        }
+        if (resultService.isSubmissionCompleted(userId, quizId, submittedToken)) {
+            rejectPost(request, response, out, context, HttpServletResponse.SC_CONFLICT,
+                    "Duplicate submission rejected: this quiz attempt has already been submitted.");
+            return;
+        }
+
         try {
             Quiz quiz = quizService.getQuizById(quizId);
             if (quiz == null) {
                 response.sendError(HttpServletResponse.SC_NOT_FOUND, "Quiz not found");
+                return;
+            }
+            if (!quiz.isApproved()) {
+                rejectPost(request, response, out, context, HttpServletResponse.SC_FORBIDDEN,
+                        "Quiz is not approved for participant attempts.");
                 return;
             }
             List<Question> questions = quizService.getQuestionsForQuiz(quizId);
@@ -260,15 +354,18 @@ public class QuizServlet extends HttpServlet {
             if (startAttribute instanceof Long start) {
                 elapsedSeconds = (System.currentTimeMillis() - start) / 1000;
             }
+            boolean timerEnabled = settingsService.isTimerEnabled();
             long allowed = quiz.getDurationMinutes() * 60L;
-            boolean timedOut = elapsedSeconds > allowed;
+            boolean timedOut = timerEnabled && elapsedSeconds > allowed;
             if (timedOut) {
                 elapsedSeconds = allowed;
             }
-            session.removeAttribute("attemptStart_" + quizId);
 
-            Result result = resultService.submitAttempt(quiz, questions, userId, userName,
-                    answers, elapsedSeconds, timedOut);
+            Result result = resultService.submitTokenizedAttempt(quiz, questions, userId, userName,
+                    answers, elapsedSeconds, timedOut, submittedToken);
+
+            session.removeAttribute("attemptStart_" + quizId);
+            session.removeAttribute("attemptToken_" + quizId);
 
             renderResult(request, out, context, result, questions, answers);
         } catch (TimeExpiredException | InvalidQuizException | DatabaseException e) {
@@ -276,6 +373,14 @@ public class QuizServlet extends HttpServlet {
                     WebPages.alert("error", e.getMessage())
                             + "<a class=\"button\" href=\"" + context + "/quiz\">Back to quizzes</a>"));
         }
+    }
+
+    private void rejectPost(HttpServletRequest request, HttpServletResponse response,
+                            PrintWriter out, String context, int statusCode, String message) {
+        response.setStatus(statusCode);
+        out.print(WebPages.page(request, "Submission rejected",
+                WebPages.alert("error", message)
+                        + "<a class=\"button\" href=\"" + context + "/quiz\">Back to quizzes</a>"));
     }
 
     private void renderResult(HttpServletRequest request, PrintWriter out, String context, Result result,
@@ -312,32 +417,34 @@ public class QuizServlet extends HttpServlet {
                     .append("<td>").append(outcomeBadge).append("</td></tr>");
         }
 
-        boolean passed = result.getPercentage() >= 60.0;
-        String passBadge = passed ? "<span class=\"badge badge-approved\">PASSED</span>" : "<span class=\"badge badge-rejected\">NEEDS IMPROVEMENT</span>";
+        boolean passed = result.isPassed();
+        String passBadge = passed
+                ? "<span class=\"badge badge-pass\">PASSED</span>"
+                : "<span class=\"badge badge-fail\">FAILED</span>";
+        double pctClamped = Math.max(0.0, Math.min(100.0, result.getPercentage()));
 
-        String body = "<section class=\"card\">"
-                + "<div class=\"card-header\">"
-                + "  <div>"
-                + "    <h2>Assessment Result: " + WebPages.escape(result.getQuizTitle()) + "</h2>"
-                + "    <p class=\"subtitle\" style=\"margin-bottom:0;\">Submitted on " + result.getSubmittedAt() + " " + passBadge + "</p>"
-                + "  </div>"
+        String body = "<section class=\"card " + (passed ? "card-accent-success" : "card-accent-danger") + "\">"
+                + WebPages.sectionHeader("01", "Assessment Result: " + result.getQuizTitle(),
+                        "Submitted at " + result.getSubmittedAt(), passBadge)
+                + "<div class=\"score-hero-row\">"
+                + "  <span class=\"score-pct " + (passed ? "pass" : "fail") + "\">" + String.format("%.1f%%", result.getPercentage()) + "</span>"
+                + "  <span class=\"mono\" style=\"font-weight:700;\">" + result.getObtainedMarks() + " / " + result.getTotalMarks() + " Marks</span>"
                 + "</div>"
+                + "<div class=\"progress-track\"><div class=\"progress-fill " + (passed ? "" : "fail") + "\" style=\"width:" + pctClamped + "%;\"></div></div>"
                 + "<div class=\"stats\">"
-                + "  <div class=\"stat success\"><p class=\"stat-label\">Score Obtained</p><span class=\"stat-num\">" + result.getObtainedMarks() + "/" + result.getTotalMarks() + "</span></div>"
-                + "  <div class=\"stat " + (passed ? "success" : "warning") + "\"><p class=\"stat-label\">Percentage</p><span class=\"stat-num\">" + result.getPercentage() + "%</span></div>"
-                + "  <div class=\"stat\"><p class=\"stat-label\">Correct / Total</p><span class=\"stat-num\">" + result.getCorrectAnswers() + "/" + result.getTotalQuestions() + "</span></div>"
-                + "  <div class=\"stat\"><p class=\"stat-label\">Time Taken</p><span class=\"stat-num\" style=\"font-size:22px;\">" + result.getFormattedTimeTaken() + "</span></div>"
+                + WebPages.statCard("Correct", result.getCorrectAnswers(), "success")
+                + WebPages.statCard("Incorrect", result.getIncorrectAnswers(), "danger")
+                + WebPages.statCard("Unanswered", Math.max(0, result.getTotalQuestions() - result.getAttemptedQuestions()), "warning")
+                + WebPages.statCard("Time Taken", result.getFormattedTimeTaken(), "primary")
                 + "</div>"
                 + (result.getFeedback() != null && !result.getFeedback().isBlank()
                 ? WebPages.alert("success", "Evaluation: " + result.getFeedback()) : "")
-                + "<h3>Detailed Question Review</h3>"
-                + "<table><thead><tr><th>#</th><th>Question</th><th>Your Answer</th>"
-                + "<th>Correct Answer</th><th>Outcome</th></tr></thead><tbody>"
-                + rows
-                + "</tbody></table>"
-                + "<div style=\"margin-top: 24px; display: flex; gap: 12px;\">"
+                + "<h3 style=\"margin:18px 0 10px;\">Question-by-Question Review</h3>"
+                + WebPages.tableWrap("<table><thead><tr><th>#</th><th>Question</th><th>Your Answer</th>"
+                        + "<th>Correct Answer</th><th>Outcome</th></tr></thead><tbody>" + rows + "</tbody></table>")
+                + "<div class=\"form-actions\">"
                 + "  <a class=\"button\" href=\"" + context + "/quiz\">Available Quizzes</a>"
-                + "  <a class=\"button secondary\" href=\"" + context + "/result\">View All My Results</a>"
+                + "  <a class=\"button secondary\" href=\"" + context + "/result\">View Full History</a>"
                 + "</div>"
                 + "</section>";
         out.print(WebPages.page(request, "Quiz Result", body));

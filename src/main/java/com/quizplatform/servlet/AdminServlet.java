@@ -2,11 +2,10 @@ package com.quizplatform.servlet;
 
 import com.quizplatform.dao.AttemptDAO;
 import com.quizplatform.dao.QuestionDAO;
-import com.quizplatform.dao.ResultDAO;
 import com.quizplatform.dao.impl.AttemptDAOImpl;
 import com.quizplatform.dao.impl.QuestionDAOImpl;
-import com.quizplatform.dao.impl.ResultDAOImpl;
 import com.quizplatform.exception.DatabaseException;
+import com.quizplatform.exception.InvalidQuizException;
 import com.quizplatform.exception.InvalidUserException;
 import com.quizplatform.model.Admin;
 import com.quizplatform.model.Participant;
@@ -19,6 +18,7 @@ import com.quizplatform.model.Role;
 import com.quizplatform.model.SystemSetting;
 import com.quizplatform.model.User;
 import com.quizplatform.service.QuizService;
+import com.quizplatform.service.ResultService;
 import com.quizplatform.service.SystemSettingsService;
 import com.quizplatform.service.UserService;
 
@@ -60,7 +60,7 @@ public class AdminServlet extends HttpServlet {
     private final UserService userService = new UserService();
     private final QuizService quizService = new QuizService();
     private final AttemptDAO attemptDAO = new AttemptDAOImpl();
-    private final ResultDAO resultDAO = new ResultDAOImpl();
+    private final ResultService resultService = new ResultService();
     private final QuestionDAO questionDAO = new QuestionDAOImpl();
     private final SystemSettingsService settingsService = new SystemSettingsService();
 
@@ -100,22 +100,28 @@ public class AdminServlet extends HttpServlet {
         if (!requireAdmin(request, response)) {
             return;
         }
+        if (!WebPages.isValidCsrfToken(request)) {
+            response.sendError(HttpServletResponse.SC_FORBIDDEN, "Invalid or missing security token.");
+            return;
+        }
         String action = request.getParameter("action");
         String context = request.getContextPath();
+        String rawTab = request.getParameter("tab");
+        String safeTab = (rawTab == null || rawTab.isBlank()) ? "dashboard" : WebPages.urlEncode(rawTab);
 
         try {
             if ("approve".equals(action)) {
                 int quizId = Integer.parseInt(request.getParameter("quizId"));
-                quizService.approveQuiz(quizId);
+                quizService.approveQuiz(quizId, Role.ADMIN);
                 response.sendRedirect(context + "/admin?tab=approvals&msg="
-                        + WebPages.escape("Quiz #" + quizId + " approved successfully and is now LIVE for students!"));
+                        + WebPages.urlEncode("Quiz #" + quizId + " approved successfully and is now LIVE for students!"));
                 return;
 
             } else if ("reject".equals(action)) {
                 int quizId = Integer.parseInt(request.getParameter("quizId"));
-                quizService.rejectQuiz(quizId);
+                quizService.rejectQuiz(quizId, Role.ADMIN);
                 response.sendRedirect(context + "/admin?tab=approvals&msg="
-                        + WebPages.escape("Quiz #" + quizId + " rejected. The creator has been notified to revise."));
+                        + WebPages.urlEncode("Quiz #" + quizId + " rejected. The creator has been notified to revise."));
                 return;
 
             } else if ("add_user".equals(action)) {
@@ -136,41 +142,40 @@ public class AdminServlet extends HttpServlet {
 
                 userService.createUser(user);
                 response.sendRedirect(context + "/admin?tab=users&msg="
-                        + WebPages.escape("User '" + name + "' (" + email + ") created successfully with role " + role + "!"));
+                        + WebPages.urlEncode("User '" + name + "' (" + email + ") created successfully with role " + role + "!"));
                 return;
 
             } else if ("change_role".equals(action)) {
                 int targetUserId = Integer.parseInt(request.getParameter("userId"));
+                int currentAdminId = (Integer) request.getSession().getAttribute("userId");
                 String newRoleStr = request.getParameter("role");
                 Role newRole = Role.valueOf(newRoleStr);
 
                 User target = userService.getUserById(targetUserId);
-                if (target != null) {
-                    User updated;
-                    if (newRole == Role.ADMIN) {
-                        updated = new Admin(target.getId(), target.getName(), target.getEmail(), target.getPassword());
-                    } else if (newRole == Role.QUIZ_CREATOR) {
-                        updated = new QuizCreator(target.getId(), target.getName(), target.getEmail(), target.getPassword());
-                    } else {
-                        updated = new Participant(target.getId(), target.getName(), target.getEmail(), target.getPassword());
-                    }
-                    userService.updateUser(updated);
-                    response.sendRedirect(context + "/admin?tab=users&msg="
-                            + WebPages.escape("Role updated successfully for user #" + targetUserId + " to " + newRole + "!"));
+                if (target == null) {
+                    response.sendRedirect(context + "/admin?tab=users&error="
+                            + WebPages.urlEncode("User #" + targetUserId + " was not found."));
                     return;
                 }
+                User updated;
+                if (newRole == Role.ADMIN) {
+                    updated = new Admin(target.getId(), target.getName(), target.getEmail(), target.getPassword());
+                } else if (newRole == Role.QUIZ_CREATOR) {
+                    updated = new QuizCreator(target.getId(), target.getName(), target.getEmail(), target.getPassword());
+                } else {
+                    updated = new Participant(target.getId(), target.getName(), target.getEmail(), target.getPassword());
+                }
+                userService.updateUser(updated, currentAdminId, Role.ADMIN);
+                response.sendRedirect(context + "/admin?tab=users&msg="
+                        + WebPages.urlEncode("Role updated successfully for user #" + targetUserId + " to " + newRole + "!"));
+                return;
 
             } else if ("delete_user".equals(action)) {
                 int targetUserId = Integer.parseInt(request.getParameter("userId"));
                 int currentAdminId = (Integer) request.getSession().getAttribute("userId");
-                if (targetUserId == currentAdminId) {
-                    response.sendRedirect(context + "/admin?tab=users&error="
-                            + WebPages.escape("Cannot delete your own active administrator account!"));
-                    return;
-                }
-                userService.deleteUser(targetUserId);
+                userService.deleteUser(targetUserId, currentAdminId, Role.ADMIN);
                 response.sendRedirect(context + "/admin?tab=users&msg="
-                        + WebPages.escape("User #" + targetUserId + " deleted successfully from system."));
+                        + WebPages.urlEncode("User #" + targetUserId + " deleted successfully from system."));
                 return;
 
             } else if ("update_setting".equals(action)) {
@@ -178,16 +183,19 @@ public class AdminServlet extends HttpServlet {
                 String val = request.getParameter("settingValue");
                 settingsService.updateSetting(key, val);
                 response.sendRedirect(context + "/admin?tab=settings&msg="
-                        + WebPages.escape("System setting '" + key + "' updated successfully to '" + val + "'!"));
+                        + WebPages.urlEncode("System setting '" + key + "' updated successfully to '" + val + "'!"));
                 return;
             }
 
             response.sendRedirect(context + "/admin");
-        } catch (InvalidUserException e) {
-            response.sendRedirect(context + "/admin?tab=" + request.getParameter("tab")
-                    + "&error=" + WebPages.escape(e.getMessage()));
+        } catch (InvalidUserException | InvalidQuizException e) {
+            response.sendRedirect(context + "/admin?tab=" + safeTab
+                    + "&error=" + WebPages.urlEncode(e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            response.sendRedirect(context + "/admin?tab=" + safeTab
+                    + "&error=" + WebPages.urlEncode("Invalid request parameter format."));
         } catch (DatabaseException e) {
-            response.sendRedirect(context + "/admin?error=" + WebPages.escape("Database error: " + e.getMessage()));
+            response.sendRedirect(context + "/admin?error=" + WebPages.urlEncode("Database error: " + e.getMessage()));
         }
     }
 
@@ -207,14 +215,15 @@ public class AdminServlet extends HttpServlet {
             List<User> allUsers = userService.getAllUsers();
             List<Quiz> allQuizzes = quizService.getAllQuizzes();
             List<Quiz> pendingQuizzes = quizService.getQuizzesByStatus(QuizStatus.PENDING_APPROVAL.name());
-            List<Result> allResults = resultDAO.getAllResults();
+            List<Result> allResults = resultService.getAllResults();
             List<SystemSetting> allSettings = settingsService.getAllSettings();
 
             int totalUsers = allUsers.size();
             int totalQuizzes = allQuizzes.size();
             int pending = pendingQuizzes.size();
-            int approved = quizService.countQuizzesByStatus(QuizStatus.APPROVED.name());
+            int approved = (int) allQuizzes.stream().filter(Quiz::isApproved).count();
             int attempts = attemptDAO.countAllAttempts();
+            String csrfInput = WebPages.csrfInput(request);
 
             StringBuilder body = new StringBuilder();
 
@@ -227,24 +236,24 @@ public class AdminServlet extends HttpServlet {
             }
 
             // Top Tab Navigation Bar
-            body.append("<div style=\"display:flex; gap:8px; margin-bottom:20px; flex-wrap:wrap;\">")
-                .append(tabLink(context, "dashboard", "📊 Overview", tab))
-                .append(tabLink(context, "users", "👥 User Management (" + totalUsers + ")", tab))
-                .append(tabLink(context, "approvals", "📝 Quiz Approvals (" + pending + ")", tab))
-                .append(tabLink(context, "settings", "⚙️ System Settings (" + allSettings.size() + ")", tab))
-                .append(tabLink(context, "reports", "📈 Platform Reports", tab))
-                .append("</div>");
+            body.append("<nav class=\"subnav-tabs\">")
+                .append(tabLink(context, "dashboard", "Overview", tab))
+                .append(tabLink(context, "users", "User Management (" + totalUsers + ")", tab))
+                .append(tabLink(context, "approvals", "Quiz Approvals (" + pending + ")", tab))
+                .append(tabLink(context, "settings", "System Settings (" + allSettings.size() + ")", tab))
+                .append(tabLink(context, "reports", "Platform Reports", tab))
+                .append("</nav>");
 
             if ("users".equals(tab)) {
-                body.append(renderUserManagementTab(context, allUsers));
+                body.append(renderUserManagementTab(context, csrfInput, allUsers));
             } else if ("approvals".equals(tab)) {
-                body.append(renderApprovalsTab(context, pendingQuizzes, allQuizzes));
+                body.append(renderApprovalsTab(context, csrfInput, pendingQuizzes, allQuizzes));
             } else if ("settings".equals(tab)) {
-                body.append(renderSettingsTab(context, allSettings));
+                body.append(renderSettingsTab(context, csrfInput, allSettings));
             } else if ("reports".equals(tab)) {
                 body.append(renderReportsTab(context, allUsers, allQuizzes, allResults));
             } else {
-                body.append(renderOverviewTab(context, totalUsers, totalQuizzes, pending, approved, attempts, pendingQuizzes));
+                body.append(renderOverviewTab(context, csrfInput, totalUsers, totalQuizzes, pending, approved, attempts, pendingQuizzes));
             }
 
             out.print(WebPages.page(request, "Admin Console", body.toString()));
@@ -256,83 +265,76 @@ public class AdminServlet extends HttpServlet {
 
     private String tabLink(String context, String tabId, String label, String currentTab) {
         boolean active = tabId.equals(currentTab);
-        String cls = active ? "button" : "button secondary";
-        return "<a href=\"" + context + "/admin?tab=" + tabId + "\" class=\"" + cls + "\">" + label + "</a>";
+        String cls = active ? "subnav-tab active" : "subnav-tab";
+        return "<a href=\"" + context + "/admin?tab=" + tabId + "\" class=\"" + cls + "\">" + WebPages.escape(label) + "</a>";
     }
 
-    private String renderOverviewTab(String context, int users, int quizzes, int pending, int approved,
+    private String renderOverviewTab(String context, String csrfInput, int users, int quizzes, int pending, int approved,
                                      int attempts, List<Quiz> pendingQuizzes) {
-        return "<section class=\"card\">"
-                + "<div class=\"card-header\">"
-                + "  <div>"
-                + "    <h2>Administrator Console Overview</h2>"
-                + "    <p class=\"subtitle\" style=\"margin-bottom:0;\">Platform telemetry, statistics, and system governance</p>"
-                + "  </div>"
-                + "  <a class=\"button danger\" href=\"" + context + "/admin?action=logout\">🚪 Sign Out</a>"
-                + "</div>"
+        return "<section class=\"card card-accent-admin\">"
+                + WebPages.sectionHeader("01", "Administrator Governance Overview",
+                        "Platform telemetry, user governance, and quiz approval controls",
+                        "<a class=\"button secondary\" href=\"" + context + "/admin?tab=approvals\">Open Approvals</a>")
                 + "<div class=\"stats\">"
-                + WebPages.statCard("Total Users", users, "")
+                + WebPages.statCard("Total Users", users, "primary")
                 + WebPages.statCard("Total Quizzes", quizzes, "")
-                + WebPages.statCard("Pending Approvals", pending, "warning")
-                + WebPages.statCard("Live Approved Quizzes", approved, "success")
+                + WebPages.statCard("Pending Review", pending, "warning")
+                + WebPages.statCard("Approved Live", approved, "success")
                 + WebPages.statCard("Total Attempts", attempts, "")
                 + "</div>"
                 + "</section>"
                 + "<section class=\"card\">"
-                + "  <h3>Quizzes Awaiting Immediate Approval</h3>"
-                + "  <p class=\"subtitle\">Submitted by faculty creators that require administrator verification</p>"
-                + renderPendingTable(context, pendingQuizzes)
+                + WebPages.sectionHeader("02", "Quizzes Awaiting Approval",
+                        "Creator submissions requiring administrator verification", null)
+                + renderPendingTable(context, csrfInput, pendingQuizzes)
                 + "</section>";
     }
 
-    private String renderUserManagementTab(String context, List<User> allUsers) {
+    private String renderUserManagementTab(String context, String csrfInput, List<User> allUsers) {
         StringBuilder rows = new StringBuilder();
         for (User u : allUsers) {
-            String roleBadge = "badge-approved";
+            String roleBadge = "badge-participant";
             if (u.getRole() == Role.ADMIN) {
-                roleBadge = "badge-pending";
+                roleBadge = "badge-admin";
             } else if (u.getRole() == Role.QUIZ_CREATOR) {
-                roleBadge = "badge-draft";
+                roleBadge = "badge-creator";
             }
 
             rows.append("<tr>")
-                    .append("<td>#").append(u.getId()).append("</td>")
-                    .append("<td><b>").append(WebPages.escape(u.getName())).append("</b></td>")
+                    .append("<td class=\"mono\">#").append(u.getId()).append("</td>")
+                    .append("<td><strong>").append(WebPages.escape(u.getName())).append("</strong></td>")
                     .append("<td>").append(WebPages.escape(u.getEmail())).append("</td>")
                     .append("<td><span class=\"badge ").append(roleBadge).append("\">").append(u.getRole()).append("</span></td>")
-                    .append("<td>")
-                    // Role Change Form
+                    .append("<td><div class=\"cell-actions\">")
                     .append("<form method=\"post\" action=\"").append(context).append("/admin\" class=\"inline\">")
+                    .append(csrfInput)
                     .append("<input type=\"hidden\" name=\"action\" value=\"change_role\">")
                     .append("<input type=\"hidden\" name=\"tab\" value=\"users\">")
                     .append("<input type=\"hidden\" name=\"userId\" value=\"").append(u.getId()).append("\">")
-                    .append("<select name=\"role\" style=\"padding:4px 8px; font-size:12px; margin-right:4px;\">")
+                    .append("<select name=\"role\" class=\"compact-select\">")
                     .append("<option value=\"ADMIN\"").append(u.getRole() == Role.ADMIN ? " selected" : "").append(">ADMIN</option>")
                     .append("<option value=\"QUIZ_CREATOR\"").append(u.getRole() == Role.QUIZ_CREATOR ? " selected" : "").append(">QUIZ_CREATOR</option>")
                     .append("<option value=\"PARTICIPANT\"").append(u.getRole() == Role.PARTICIPANT ? " selected" : "").append(">PARTICIPANT</option>")
                     .append("</select>")
-                    .append("<button type=\"submit\" class=\"secondary small\">Update Role</button>")
-                    .append("</form> ")
-                    // Delete Form
+                    .append("<button type=\"submit\" class=\"secondary small\">Update</button>")
+                    .append("</form>")
                     .append("<form method=\"post\" action=\"").append(context).append("/admin\" class=\"inline\" onsubmit=\"return confirm('Delete user #").append(u.getId()).append(" (").append(WebPages.escape(u.getEmail())).append(")?');\">")
+                    .append(csrfInput)
                     .append("<input type=\"hidden\" name=\"action\" value=\"delete_user\">")
                     .append("<input type=\"hidden\" name=\"tab\" value=\"users\">")
                     .append("<input type=\"hidden\" name=\"userId\" value=\"").append(u.getId()).append("\">")
                     .append("<button type=\"submit\" class=\"danger small\">Delete</button>")
                     .append("</form>")
-                    .append("</td>")
+                    .append("</div></td>")
                     .append("</tr>");
         }
 
         return "<div class=\"grid-2\">"
-                + "<section class=\"card\">"
-                + "  <div class=\"card-header\">"
-                + "    <div>"
-                + "      <h2>Create New User Account</h2>"
-                + "      <p class=\"subtitle\" style=\"margin-bottom:0;\">Add an administrator, quiz creator, or participant</p>"
-                + "    </div>"
-                + "  </div>"
+                + "<section class=\"card card-accent-admin\">"
+                + WebPages.sectionHeader("01", "Create New User Account",
+                        "Add an administrator, quiz creator, or participant", null)
                 + "  <form method=\"post\" action=\"" + context + "/admin\">"
+                + csrfInput
                 + "    <input type=\"hidden\" name=\"action\" value=\"add_user\">"
                 + "    <input type=\"hidden\" name=\"tab\" value=\"users\">"
                 + "    <label for=\"name\">Full Name *</label>"
@@ -347,126 +349,118 @@ public class AdminServlet extends HttpServlet {
                 + "      <option value=\"QUIZ_CREATOR\">Faculty (QUIZ_CREATOR)</option>"
                 + "      <option value=\"ADMIN\">System Administrator (ADMIN)</option>"
                 + "    </select>"
-                + "    <div style=\"margin-top: 22px;\">"
-                + "      <button type=\"submit\" style=\"width:100%;\">➕ Create User Account</button>"
+                + "    <div class=\"form-actions\">"
+                + "      <button type=\"submit\" class=\"full\">Create User Account</button>"
                 + "    </div>"
                 + "  </form>"
                 + "</section>"
                 + "<section class=\"card\">"
-                + "  <div class=\"card-header\">"
-                + "    <div>"
-                + "      <h3>Registered Platform Users (" + allUsers.size() + ")</h3>"
-                + "      <p class=\"subtitle\" style=\"margin-bottom:0;\">Manage existing user accounts and modify privileges</p>"
-                + "    </div>"
-                + "  </div>"
-                + "  <table><thead><tr><th>ID</th><th>Name</th><th>Email</th><th>Role</th><th>Actions</th></tr></thead><tbody>"
-                + rows
-                + "  </tbody></table>"
+                + WebPages.sectionHeader("02", "Registered Platform Users (" + allUsers.size() + ")",
+                        "Manage user accounts, role assignments, and active admin protections", null)
+                + WebPages.tableWrap("<table><thead><tr><th>ID</th><th>Name</th><th>Email</th><th>Role</th><th>Actions</th></tr></thead><tbody>"
+                        + rows + "</tbody></table>")
                 + "</section>"
                 + "</div>";
     }
 
-    private String renderApprovalsTab(String context, List<Quiz> pendingQuizzes, List<Quiz> allQuizzes) {
+    private String renderApprovalsTab(String context, String csrfInput, List<Quiz> pendingQuizzes, List<Quiz> allQuizzes) {
         StringBuilder allRows = new StringBuilder();
         for (Quiz q : allQuizzes) {
             String badgeCls = "badge-pending";
-            if (q.getStatus() == QuizStatus.APPROVED) badgeCls = "badge-approved";
+            if (q.isApproved()) badgeCls = "badge-approved";
             else if (q.getStatus() == QuizStatus.REJECTED) badgeCls = "badge-rejected";
             else if (q.getStatus() == QuizStatus.DRAFT) badgeCls = "badge-draft";
 
             allRows.append("<tr>")
-                    .append("<td>#").append(q.getId()).append("</td>")
-                    .append("<td><b>").append(WebPages.escape(q.getTitle())).append("</b></td>")
+                    .append("<td class=\"mono\">#").append(q.getId()).append("</td>")
+                    .append("<td><strong>").append(WebPages.escape(q.getTitle())).append("</strong></td>")
                     .append("<td>").append(WebPages.escape(q.getCreatorName())).append("</td>")
-                    .append("<td>").append(q.getDurationMinutes()).append(" mins</td>")
-                    .append("<td>").append(q.getTotalMarks()).append(" pts</td>")
+                    .append("<td class=\"mono\">").append(q.getDurationMinutes()).append(" min</td>")
+                    .append("<td class=\"mono\">").append(q.getTotalMarks()).append(" pts</td>")
                     .append("<td><span class=\"badge ").append(badgeCls).append("\">").append(q.getStatus()).append("</span></td>")
                     .append("</tr>");
         }
 
-        return "<section class=\"card\">"
-                + "<div class=\"card-header\">"
-                + "  <div>"
-                + "    <h2>Quiz Content Approval & Rejection Queue</h2>"
-                + "    <p class=\"subtitle\" style=\"margin-bottom:0;\">Review content submitted by quiz creators before publishing</p>"
-                + "  </div>"
-                + "</div>"
-                + renderPendingTable(context, pendingQuizzes)
+        return "<section class=\"card card-accent-admin\">"
+                + WebPages.sectionHeader("01", "Quiz Content Approval Queue",
+                        "Review quizzes submitted by faculty creators before publishing", null)
+                + renderPendingTable(context, csrfInput, pendingQuizzes)
                 + "</section>"
                 + "<section class=\"card\">"
-                + "  <h3>All Platform Quizzes (" + allQuizzes.size() + ")</h3>"
-                + "  <p class=\"subtitle\">Full quiz registry across all statuses</p>"
-                + "  <table><thead><tr><th>ID</th><th>Quiz Title</th><th>Creator</th><th>Duration</th><th>Marks</th><th>Status</th></tr></thead><tbody>"
-                + allRows
-                + "  </tbody></table>"
+                + WebPages.sectionHeader("02", "All Platform Quizzes (" + allQuizzes.size() + ")",
+                        "Complete registry across Draft, Pending, Approved, and Rejected states", null)
+                + (allQuizzes.isEmpty()
+                        ? WebPages.emptyState("No Quizzes Registered", "Quizzes created by faculty authors will appear here.")
+                        : WebPages.tableWrap("<table><thead><tr><th>ID</th><th>Quiz Title</th><th>Author</th><th>Duration</th><th>Marks</th><th>Status</th></tr></thead><tbody>"
+                                + allRows + "</tbody></table>"))
                 + "</section>";
     }
 
-    private String renderPendingTable(String context, List<Quiz> quizzes) {
+    private String renderPendingTable(String context, String csrfInput, List<Quiz> quizzes) {
         if (quizzes.isEmpty()) {
-            return "<div class=\"alert success\" style=\"margin-top:14px;\"><span>✔</span><span>No quizzes currently awaiting approval. All submitted quizzes have been reviewed!</span></div>";
+            return WebPages.emptyState("Approval Queue Clear",
+                    "All submitted quizzes have been reviewed.");
         }
         StringBuilder rows = new StringBuilder();
         for (Quiz quiz : quizzes) {
             rows.append("<tr>")
-                    .append("<td>#").append(quiz.getId()).append("</td>")
-                    .append("<td><b>").append(WebPages.escape(quiz.getTitle())).append("</b><br><small style=\"color:var(--text-muted);\">").append(WebPages.escape(quiz.getDescription())).append("</small></td>")
+                    .append("<td class=\"mono\">#").append(quiz.getId()).append("</td>")
+                    .append("<td><strong>").append(WebPages.escape(quiz.getTitle())).append("</strong><br><small style=\"color:var(--text-muted);\">").append(WebPages.escape(quiz.getDescription())).append("</small></td>")
                     .append("<td>").append(WebPages.escape(quiz.getCreatorName())).append("</td>")
-                    .append("<td>").append(quiz.getDurationMinutes()).append(" mins</td>")
-                    .append("<td>").append(quiz.getTotalMarks()).append(" pts</td>")
+                    .append("<td class=\"mono\">").append(quiz.getDurationMinutes()).append(" min</td>")
+                    .append("<td class=\"mono\">").append(quiz.getTotalMarks()).append(" pts</td>")
                     .append("<td><span class=\"badge badge-pending\">PENDING</span></td>")
-                    .append("<td>")
+                    .append("<td><div class=\"cell-actions\">")
                     .append("<form method=\"post\" action=\"").append(context).append("/admin\" class=\"inline\">")
+                    .append(csrfInput)
                     .append("<input type=\"hidden\" name=\"action\" value=\"approve\">")
                     .append("<input type=\"hidden\" name=\"tab\" value=\"approvals\">")
                     .append("<input type=\"hidden\" name=\"quizId\" value=\"").append(quiz.getId()).append("\">")
-                    .append("<button type=\"submit\" class=\"success small\">✔ Approve</button></form> ")
+                    .append("<button type=\"submit\" class=\"success small\">Approve</button></form>")
                     .append("<form method=\"post\" action=\"").append(context).append("/admin\" class=\"inline\">")
+                    .append(csrfInput)
                     .append("<input type=\"hidden\" name=\"action\" value=\"reject\">")
                     .append("<input type=\"hidden\" name=\"tab\" value=\"approvals\">")
                     .append("<input type=\"hidden\" name=\"quizId\" value=\"").append(quiz.getId()).append("\">")
-                    .append("<button type=\"submit\" class=\"danger small\">✖ Reject</button></form>")
-                    .append("</td>")
+                    .append("<button type=\"submit\" class=\"danger small\">Reject</button></form>")
+                    .append("</div></td>")
                     .append("</tr>");
         }
-        return "<table><thead><tr><th>ID</th><th>Quiz Title</th><th>Creator</th><th>Duration</th><th>Marks</th><th>Status</th><th>Review Actions</th></tr></thead><tbody>"
-                + rows + "</tbody></table>";
+        return WebPages.tableWrap("<table><thead><tr><th>ID</th><th>Quiz Title</th><th>Author</th><th>Duration</th><th>Marks</th><th>Status</th><th>Review Actions</th></tr></thead><tbody>"
+                + rows + "</tbody></table>");
     }
 
-    private String renderSettingsTab(String context, List<SystemSetting> settings) {
+    private String renderSettingsTab(String context, String csrfInput, List<SystemSetting> settings) {
         StringBuilder rows = new StringBuilder();
         for (SystemSetting s : settings) {
             rows.append("<tr>")
-                    .append("<td><code>").append(WebPages.escape(s.getKey())).append("</code></td>")
-                    .append("<td><b>").append(WebPages.escape(s.getValue())).append("</b></td>")
+                    .append("<td class=\"mono\">").append(WebPages.escape(s.getKey())).append("</td>")
+                    .append("<td class=\"mono\"><strong>").append(WebPages.escape(s.getValue())).append("</strong></td>")
                     .append("<td>").append(WebPages.escape(s.getDescription())).append("</td>")
                     .append("<td>")
                     .append("<form method=\"post\" action=\"").append(context).append("/admin\" class=\"inline\">")
+                    .append(csrfInput)
                     .append("<input type=\"hidden\" name=\"action\" value=\"update_setting\">")
                     .append("<input type=\"hidden\" name=\"tab\" value=\"settings\">")
                     .append("<input type=\"hidden\" name=\"settingKey\" value=\"").append(WebPages.escape(s.getKey())).append("\">")
-                    .append("<input type=\"text\" name=\"settingValue\" value=\"").append(WebPages.escape(s.getValue())).append("\" style=\"padding:4px 8px; font-size:13px; width:120px; margin-right:4px;\">")
+                    .append("<input type=\"text\" name=\"settingValue\" value=\"").append(WebPages.escape(s.getValue())).append("\" class=\"compact-input\">")
                     .append("<button type=\"submit\" class=\"secondary small\">Save</button>")
                     .append("</form>")
                     .append("</td>")
                     .append("</tr>");
         }
 
-        return "<section class=\"card\">"
-                + "<div class=\"card-header\">"
-                + "  <div>"
-                + "    <h2>System Configuration Settings</h2>"
-                + "    <p class=\"subtitle\" style=\"margin-bottom:0;\">Manage system-wide defaults, timer configurations, and pass thresholds</p>"
-                + "  </div>"
-                + "</div>"
-                + "<table><thead><tr><th>Setting Key</th><th>Current Value</th><th>Description</th><th>Action</th></tr></thead><tbody>"
-                + rows
-                + "</tbody></table>"
+        return "<section class=\"card card-accent-admin\">"
+                + WebPages.sectionHeader("01", "Global System Settings",
+                        "Manage default quiz durations, pass percentages, timer controls, and branding", null)
+                + WebPages.tableWrap("<table><thead><tr><th>Setting Key</th><th>Current Value</th><th>Description</th><th>Action</th></tr></thead><tbody>"
+                        + rows + "</tbody></table>")
                 + "</section>";
     }
 
     private String renderReportsTab(String context, List<User> allUsers, List<Quiz> allQuizzes, List<Result> allResults) {
-        int passedCount = (int) allResults.stream().filter(Result::isPassed).count();
+        double passThreshold = settingsService.getPassPercentage();
+        int passedCount = (int) allResults.stream().filter(r -> r.isPassed(passThreshold)).count();
         double passRate = allResults.isEmpty() ? 0.0 : (passedCount * 100.0 / allResults.size());
 
         long adminCount = allUsers.stream().filter(u -> u.getRole() == Role.ADMIN).count();
@@ -476,42 +470,38 @@ public class AdminServlet extends HttpServlet {
         StringBuilder resultRows = new StringBuilder();
         int count = 0;
         for (Result r : allResults) {
-            if (++count > 15) break; // show latest 15 for summary
+            if (++count > 15) break;
             resultRows.append("<tr>")
-                    .append("<td>#").append(r.getId()).append("</td>")
-                    .append("<td><b>").append(WebPages.escape(r.getParticipantName())).append("</b></td>")
+                    .append("<td class=\"mono\">#").append(r.getId()).append("</td>")
+                    .append("<td><strong>").append(WebPages.escape(r.getParticipantName())).append("</strong></td>")
                     .append("<td>").append(WebPages.escape(r.getQuizTitle())).append("</td>")
-                    .append("<td>").append(r.getObtainedMarks()).append(" / ").append(r.getTotalMarks()).append(" pts</td>")
-                    .append("<td>").append(String.format("%.1f%%", r.getPercentage())).append("</td>")
-                    .append("<td>").append(r.isPassed() ? "<span class=\"badge badge-approved\">PASSED</span>" : "<span class=\"badge badge-rejected\">FAILED</span>").append("</td>")
-                    .append("<td><small style=\"color:var(--text-muted);\">").append(r.getSubmittedAt()).append("</small></td>")
+                    .append("<td class=\"mono\">").append(r.getObtainedMarks()).append(" / ").append(r.getTotalMarks()).append("</td>")
+                    .append("<td class=\"mono\">").append(String.format("%.1f%%", r.getPercentage())).append("</td>")
+                    .append("<td>").append(r.isPassed(passThreshold)
+                            ? "<span class=\"badge badge-pass\">PASSED</span>"
+                            : "<span class=\"badge badge-fail\">FAILED</span>").append("</td>")
+                    .append("<td class=\"mono\">").append(r.getSubmittedAt() == null ? "-" : DATE_FORMAT.format(r.getSubmittedAt())).append("</td>")
                     .append("</tr>");
         }
-        if (allResults.isEmpty()) {
-            resultRows.append("<tr><td colspan=\"7\" style=\"text-align:center; color:var(--text-muted);\">No assessments taken yet.</td></tr>");
-        }
 
-        return "<section class=\"card\">"
-                + "<div class=\"card-header\">"
-                + "  <div>"
-                + "    <h2>Platform Analytics & Reports</h2>"
-                + "    <p class=\"subtitle\" style=\"margin-bottom:0;\">Comprehensive telemetry across users, quizzes, and academic performance</p>"
-                + "  </div>"
-                + "</div>"
+        return "<section class=\"card card-accent-admin\">"
+                + WebPages.sectionHeader("01", "Platform Analytics & Reports",
+                        "Cross-platform metrics across user roles, quizzes, and evaluation pass rates", null)
                 + "<div class=\"stats\">"
-                + WebPages.statCard("Students Enrolled", studentCount, "")
-                + WebPages.statCard("Faculty Creators", creatorCount, "")
-                + WebPages.statCard("System Admins", adminCount, "")
+                + WebPages.statCard("Participants", studentCount, "")
+                + WebPages.statCard("Creators", creatorCount, "creator")
+                + WebPages.statCard("Admins", adminCount, "primary")
                 + WebPages.statCard("Total Assessments", allResults.size(), "")
-                + WebPages.statCard("Platform Pass Rate", String.format("%.1f%%", passRate), passRate >= 60 ? "success" : "warning")
+                + WebPages.statCard("Pass Rate", String.format("%.1f%%", passRate), passRate >= passThreshold ? "success" : "warning")
                 + "</div>"
                 + "</section>"
                 + "<section class=\"card\">"
-                + "  <h3>Recent Student Assessments</h3>"
-                + "  <p class=\"subtitle\">Live feed of completed assessments</p>"
-                + "  <table><thead><tr><th>ID</th><th>Student</th><th>Quiz</th><th>Score</th><th>Percentage</th><th>Outcome</th><th>Timestamp</th></tr></thead><tbody>"
-                + resultRows
-                + "  </tbody></table>"
+                + WebPages.sectionHeader("02", "Recent Student Assessments",
+                        "Latest 15 completed participant evaluations", null)
+                + (allResults.isEmpty()
+                        ? WebPages.emptyState("No Assessments Taken Yet", "Completed student attempts will appear here automatically.")
+                        : WebPages.tableWrap("<table><thead><tr><th>ID</th><th>Student</th><th>Quiz</th><th>Score</th><th>Percentage</th><th>Outcome</th><th>Timestamp</th></tr></thead><tbody>"
+                                + resultRows + "</tbody></table>"))
                 + "</section>";
     }
 }

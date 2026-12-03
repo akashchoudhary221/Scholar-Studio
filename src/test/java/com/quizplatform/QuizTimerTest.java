@@ -101,4 +101,37 @@ class QuizTimerTest {
         assertThrows(IllegalArgumentException.class, () -> new QuizTimer(0, listener));
         assertThrows(IllegalArgumentException.class, () -> new QuizTimer(60, null));
     }
+
+    @Test
+    @DisplayName("stop() is idempotent and suppresses any trailing ticks or expiry")
+    void stopIsIdempotentAndSuppressesTrailingCallbacks() throws Exception {
+        AtomicInteger ticksAfterStop = new AtomicInteger(0);
+        AtomicInteger expiredCount = new AtomicInteger(0);
+        AtomicInteger phase = new AtomicInteger(0); // 0 = before stop, 1 = after stop
+
+        QuizTimer timer = new QuizTimer(2, new QuizTimer.QuizTimerListener() {
+            @Override
+            public void onTick(int secondsRemaining) {
+                if (phase.get() == 1) {
+                    ticksAfterStop.incrementAndGet();
+                }
+            }
+
+            @Override
+            public void onTimeExpired() {
+                expiredCount.incrementAndGet();
+            }
+        });
+
+        timer.start();
+        Thread.sleep(250);
+        phase.set(1);
+        timer.stop();
+        timer.stop(); // second stop must be safe and idempotent
+        Thread.sleep(1500);
+
+        assertFalse(timer.isRunning());
+        assertEquals(0, ticksAfterStop.get(), "No ticks may fire after stop()");
+        assertEquals(0, expiredCount.get(), "Expiry must not fire after stop()");
+    }
 }

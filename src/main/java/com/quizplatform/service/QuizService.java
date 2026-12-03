@@ -14,6 +14,8 @@ import com.quizplatform.model.Option;
 import com.quizplatform.model.Question;
 import com.quizplatform.model.Quiz;
 import com.quizplatform.model.QuizStatus;
+import com.quizplatform.model.Role;
+import com.quizplatform.model.User;
 import com.quizplatform.repository.Repository;
 import com.quizplatform.util.ValidationUtil;
 
@@ -23,9 +25,8 @@ import java.util.List;
  * Business logic of the quiz lifecycle:
  * create -> add questions -> submit for approval -> admin approves/rejects.
  *
- * Implements the QuizOperations interface.
- * Uses a generic Repository&lt;Quiz&gt; as an in-memory cache
- * (Demonstrates Generics + Java Collections).
+ * Enforces creator ownership, role authorization, and valid quiz status
+ * transitions at the service layer.
  */
 public class QuizService implements QuizOperations {
 
@@ -48,10 +49,39 @@ public class QuizService implements QuizOperations {
         this.optionDAO = optionDAO;
     }
 
+    /** Creates a quiz owned strictly by the authenticated creator/admin user. */
+    public Quiz createQuiz(Quiz quiz, int authenticatedCreatorId)
+            throws InvalidQuizException, DatabaseException {
+        return createQuiz(quiz, authenticatedCreatorId, Role.QUIZ_CREATOR);
+    }
+
+    /** Creates a quiz using the authenticated caller's identity as authoritative owner. */
+    public Quiz createQuiz(Quiz quiz, int authenticatedUserId, Role actorRole)
+            throws InvalidQuizException, DatabaseException {
+        if (quiz == null) {
+            throw new InvalidQuizException("Quiz data must not be empty.");
+        }
+        if (authenticatedUserId <= 0 || (actorRole != Role.QUIZ_CREATOR && actorRole != Role.ADMIN)) {
+            throw new InvalidQuizException("Access denied: authenticated Quiz Creator or Admin account is required.");
+        }
+        quiz.setCreatedBy(authenticatedUserId);
+        return createQuiz(quiz);
+    }
+
+    public Quiz createQuiz(Quiz quiz, User actor) throws InvalidQuizException, DatabaseException {
+        if (actor == null) {
+            throw new InvalidQuizException("Access denied: authenticated user is required.");
+        }
+        return createQuiz(quiz, actor.getId(), actor.getRole());
+    }
+
     // Demonstrates INTERFACE IMPLEMENTATION
     @Override
     public Quiz createQuiz(Quiz quiz) throws InvalidQuizException, DatabaseException {
         validateQuizHeader(quiz);
+        if (quiz.getCreatedBy() <= 0) {
+            throw new InvalidQuizException("Quiz creator ID must be a valid authenticated user.");
+        }
         quiz.setStatus(QuizStatus.DRAFT);
         if (quiz.getTotalMarks() <= 0) {
             quiz.setTotalMarks(0);   // computed later when questions are added
@@ -61,15 +91,70 @@ public class QuizService implements QuizOperations {
         return quiz;
     }
 
+    /** Authorized quiz metadata update preserving existing owner, totalMarks, and status. */
+    public Quiz updateQuiz(Quiz quiz, int actorId, Role actorRole)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        if (quiz == null || quiz.getId() <= 0) {
+            throw new InvalidQuizException("Please select a quiz to update.");
+        }
+        Quiz existing = getQuizByIdOrThrow(quiz.getId());
+        authorizeQuizMutation(existing, actorId, actorRole, "update");
+        ensureQuizEditable(existing, actorRole, "update");
+        validateQuizHeader(quiz);
+
+        quiz.setCreatedBy(existing.getCreatedBy());
+        quiz.setStatus(existing.getStatus());
+        quiz.setTotalMarks(existing.getTotalMarks());
+        quizDAO.updateQuiz(quiz);
+        quizCache.update(quiz.getId(), quiz);
+        return quiz;
+    }
+
+    public Quiz updateQuiz(Quiz quiz, User actor)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        if (actor == null) {
+            throw new InvalidQuizException("Access denied: authenticated user is required.");
+        }
+        return updateQuiz(quiz, actor.getId(), actor.getRole());
+    }
+
     @Override
     public Quiz updateQuiz(Quiz quiz) throws InvalidQuizException, DatabaseException {
         if (quiz == null || quiz.getId() <= 0) {
             throw new InvalidQuizException("Please select a quiz to update.");
         }
         validateQuizHeader(quiz);
+        Quiz existing = quizDAO.getQuizById(quiz.getId());
+        if (existing == null) {
+            throw new InvalidQuizException("Quiz #" + quiz.getId() + " was not found.");
+        }
+        if (quiz.getCreatedBy() <= 0 || quiz.getCreatedBy() != existing.getCreatedBy()) {
+            throw new InvalidQuizException("Access denied: you are not authorized to update Quiz #" + quiz.getId() + ".");
+        }
+        quiz.setStatus(existing.getStatus());
+        quiz.setTotalMarks(existing.getTotalMarks());
         quizDAO.updateQuiz(quiz);
         quizCache.update(quiz.getId(), quiz);
         return quiz;
+    }
+
+    /** Authorized quiz deletion for owning creator or admin. */
+    public void deleteQuiz(int quizId, int actorId, Role actorRole)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        Quiz existing = getQuizByIdOrThrow(quizId);
+        authorizeQuizMutation(existing, actorId, actorRole, "delete");
+        if (actorRole == Role.QUIZ_CREATOR) {
+            ensureQuizEditable(existing, actorRole, "delete");
+        }
+        deleteQuiz(quizId);
+    }
+
+    public void deleteQuiz(int quizId, User actor)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        if (actor == null) {
+            throw new InvalidQuizException("Access denied: authenticated user is required.");
+        }
+        deleteQuiz(quizId, actor.getId(), actor.getRole());
     }
 
     @Override
@@ -77,6 +162,35 @@ public class QuizService implements QuizOperations {
         questionDAO.deleteQuestionsByQuiz(quizId);   // child rows first (foreign keys)
         quizDAO.deleteQuiz(quizId);
         quizCache.delete(quizId);
+    }
+
+    private void authorizeQuizMutation(Quiz quiz, int actorId, Role actorRole, String action)
+            throws InvalidQuizException {
+        if (actorId <= 0 || actorRole == null) {
+            throw new InvalidQuizException("Access denied: authenticated user is required to " + action + " a quiz.");
+        }
+        if (actorRole == Role.ADMIN) {
+            return;
+        }
+        if (actorRole != Role.QUIZ_CREATOR || quiz.getCreatedBy() != actorId) {
+            throw new InvalidQuizException(
+                    "Access denied: you are not authorized to " + action + " Quiz #" + quiz.getId() + ".");
+        }
+    }
+
+    /** Prevents editing submitted or approved/published quiz content without prior rejection. */
+    private void ensureQuizEditable(Quiz quiz, Role actorRole, String action) throws InvalidQuizException {
+        if (actorRole == Role.ADMIN) {
+            return;
+        }
+        QuizStatus status = quiz.getStatus();
+        if (status != QuizStatus.DRAFT && status != QuizStatus.REJECTED) {
+            String statusLabel = status == null ? "Unknown" : status.getLabel();
+            throw new InvalidQuizException(
+                    "Cannot " + action + " Quiz #" + quiz.getId()
+                            + " while its status is " + statusLabel
+                            + ". Only Draft or Rejected quizzes can be modified.");
+        }
     }
 
     /** Validates title / description / duration - throws a custom exception. */
@@ -100,6 +214,26 @@ public class QuizService implements QuizOperations {
         }
     }
 
+    /** Authorized question creation enforcing quiz ownership. */
+    public Question addQuestion(Question question, int actorId, Role actorRole)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        if (question == null || question.getQuizId() <= 0) {
+            throw new InvalidQuizException("Target quiz ID is required.");
+        }
+        Quiz quiz = getQuizByIdOrThrow(question.getQuizId());
+        authorizeQuizMutation(quiz, actorId, actorRole, "add questions to");
+        ensureQuizEditable(quiz, actorRole, "add questions to");
+        return addQuestion(question);
+    }
+
+    public Question addQuestion(Question question, User actor)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        if (actor == null) {
+            throw new InvalidQuizException("Access denied: authenticated user is required.");
+        }
+        return addQuestion(question, actor.getId(), actor.getRole());
+    }
+
     /**
      * Adds a complete question (text + options + correct answer + marks).
      * Every validation failure raises InvalidQuizException with a clear message.
@@ -111,6 +245,34 @@ public class QuizService implements QuizOperations {
         refreshTotalMarks(question.getQuizId());
         questionCache.add(question.getId(), question);
         return question;
+    }
+
+    /** Authorized question update enforcing both question-to-quiz integrity and quiz ownership. */
+    public void updateQuestion(Question question, int actorId, Role actorRole)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        if (question == null || question.getId() <= 0 || question.getQuizId() <= 0) {
+            throw new InvalidQuizException("Please select a valid question to update.");
+        }
+        Question existingQ = questionDAO.getQuestionById(question.getId());
+        if (existingQ == null) {
+            throw new InvalidQuizException("Question #" + question.getId() + " was not found.");
+        }
+        if (existingQ.getQuizId() != question.getQuizId()) {
+            throw new InvalidQuizException(
+                    "Access denied: question #" + question.getId() + " does not belong to Quiz #" + question.getQuizId() + ".");
+        }
+        Quiz quiz = getQuizByIdOrThrow(existingQ.getQuizId());
+        authorizeQuizMutation(quiz, actorId, actorRole, "update questions in");
+        ensureQuizEditable(quiz, actorRole, "update questions in");
+        updateQuestion(question);
+    }
+
+    public void updateQuestion(Question question, User actor)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        if (actor == null) {
+            throw new InvalidQuizException("Access denied: authenticated user is required.");
+        }
+        updateQuestion(question, actor.getId(), actor.getRole());
     }
 
     /** Replaces text/marks/options of an existing question. */
@@ -125,6 +287,31 @@ public class QuizService implements QuizOperations {
         saveOptions(question);
         refreshTotalMarks(question.getQuizId());
         questionCache.update(question.getId(), question);
+    }
+
+    /** Authorized question deletion enforcing question-to-quiz integrity and quiz ownership. */
+    public void deleteQuestion(int questionId, int quizId, int actorId, Role actorRole)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        Question existingQ = questionDAO.getQuestionById(questionId);
+        if (existingQ == null) {
+            throw new InvalidQuizException("Question #" + questionId + " was not found.");
+        }
+        if (existingQ.getQuizId() != quizId) {
+            throw new InvalidQuizException(
+                    "Access denied: question #" + questionId + " does not belong to Quiz #" + quizId + ".");
+        }
+        Quiz quiz = getQuizByIdOrThrow(existingQ.getQuizId());
+        authorizeQuizMutation(quiz, actorId, actorRole, "delete questions from");
+        ensureQuizEditable(quiz, actorRole, "delete questions from");
+        deleteQuestion(questionId, quizId);
+    }
+
+    public void deleteQuestion(int questionId, int quizId, User actor)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        if (actor == null) {
+            throw new InvalidQuizException("Access denied: authenticated user is required.");
+        }
+        deleteQuestion(questionId, quizId, actor.getId(), actor.getRole());
     }
 
     public void deleteQuestion(int questionId, int quizId) throws DatabaseException {
@@ -168,21 +355,80 @@ public class QuizService implements QuizOperations {
         }
     }
 
+    /** Authorized approval submission validating ownership, status transition, and >= 1 question. */
+    public void submitForApproval(int quizId, int actorId, Role actorRole)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        Quiz quiz = getQuizByIdOrThrow(quizId);
+        authorizeQuizMutation(quiz, actorId, actorRole, "submit");
+        validateAndPerformApprovalSubmission(quiz);
+    }
+
+    public void submitForApproval(int quizId, User actor)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        if (actor == null) {
+            throw new InvalidQuizException("Access denied: authenticated user is required.");
+        }
+        submitForApproval(quizId, actor.getId(), actor.getRole());
+    }
+
     /**
-     * Creator sends the quiz to the admin - only allowed with >= 1 question.
-     * Demonstrates custom exception handling: empty quiz cannot be submitted.
+     * Creator sends the quiz to the admin - only allowed from DRAFT or REJECTED
+     * and only when the quiz contains at least 1 question.
      */
     public void submitForApproval(int quizId)
             throws InvalidQuizException, QuizNotFoundException, DatabaseException {
         Quiz quiz = getQuizByIdOrThrow(quizId);
-        int questionCount = questionDAO.countQuestionsByQuiz(quizId);
+        validateAndPerformApprovalSubmission(quiz);
+    }
+
+    private void validateAndPerformApprovalSubmission(Quiz quiz)
+            throws InvalidQuizException, DatabaseException {
+        QuizStatus currentStatus = quiz.getStatus();
+        if (currentStatus != QuizStatus.DRAFT && currentStatus != QuizStatus.REJECTED) {
+            String statusLabel = currentStatus == null ? "Unknown" : currentStatus.getLabel();
+            throw new InvalidQuizException(
+                    "Only Draft or Rejected quizzes can be submitted for approval (current status: "
+                            + statusLabel + ").");
+        }
+        int questionCount = questionDAO.countQuestionsByQuiz(quiz.getId());
         if (questionCount == 0) {
             throw new InvalidQuizException("Cannot submit: quiz '" + quiz.getTitle()
                     + "' has no questions. Add at least one question first.");
         }
         quiz.setStatus(QuizStatus.PENDING_APPROVAL);
-        quizDAO.updateQuizStatus(quizId, QuizStatus.PENDING_APPROVAL.name());
-        quizCache.update(quizId, quiz);
+        quizDAO.updateQuizStatus(quiz.getId(), QuizStatus.PENDING_APPROVAL.name());
+        quizCache.update(quiz.getId(), quiz);
+    }
+
+    /** Role-checked admin approval preserving existing approval workflow. */
+    public void approveQuiz(int quizId, Role actorRole)
+            throws InvalidQuizException, DatabaseException {
+        if (actorRole != Role.ADMIN) {
+            throw new InvalidQuizException("Access denied: administrator role is required to approve quizzes.");
+        }
+        Quiz quiz = quizDAO.getQuizById(quizId);
+        if (quiz == null) {
+            throw new InvalidQuizException("Quiz #" + quizId + " was not found.");
+        }
+        int questionCount = questionDAO.countQuestionsByQuiz(quizId);
+        if (questionCount == 0) {
+            throw new InvalidQuizException(
+                    "Cannot approve quiz '" + quiz.getTitle() + "' because it has no questions.");
+        }
+        approveQuiz(quizId);
+    }
+
+    /** Role-checked admin rejection preserving existing rejection workflow. */
+    public void rejectQuiz(int quizId, Role actorRole)
+            throws InvalidQuizException, DatabaseException {
+        if (actorRole != Role.ADMIN) {
+            throw new InvalidQuizException("Access denied: administrator role is required to reject quizzes.");
+        }
+        Quiz quiz = quizDAO.getQuizById(quizId);
+        if (quiz == null) {
+            throw new InvalidQuizException("Quiz #" + quizId + " was not found.");
+        }
+        rejectQuiz(quizId);
     }
 
     /** Admin approval - the quiz becomes visible for participants. */
@@ -229,6 +475,14 @@ public class QuizService implements QuizOperations {
             throw new QuizNotFoundException("Quiz #" + quizId + " was not found in the database.");
         }
         return quiz;
+    }
+
+    /** Loads questions WITH options after enforcing creator/admin ownership. */
+    public List<Question> getQuestionsForAuthoring(int quizId, int actorId, Role actorRole)
+            throws InvalidQuizException, QuizNotFoundException, DatabaseException {
+        Quiz quiz = getQuizByIdOrThrow(quizId);
+        authorizeQuizMutation(quiz, actorId, actorRole, "manage questions for");
+        return getQuestionsForQuiz(quizId);
     }
 
     /** Loads all questions WITH their options - used when starting a quiz. */

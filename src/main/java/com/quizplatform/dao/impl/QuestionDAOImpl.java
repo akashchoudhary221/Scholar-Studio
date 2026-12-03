@@ -23,6 +23,8 @@ public class QuestionDAOImpl implements QuestionDAO {
     private static final String BASE_SELECT =
             "SELECT question_id, quiz_id, question_text, marks, explanation FROM questions";
 
+    private final OptionDAO optionDAO = new OptionDAOImpl();        // composition of DAOs
+
     private Question mapRow(ResultSet rs) throws SQLException {
         Question question = new Question();
         question.setId(rs.getInt("question_id"));
@@ -60,34 +62,41 @@ public class QuestionDAOImpl implements QuestionDAO {
     @Override
     public Question getQuestionById(int questionId) throws DatabaseException {
         String sql = BASE_SELECT + " WHERE question_id = ?";
+        Question question = null;
         try (Connection conn = DatabaseConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, questionId);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? mapRow(rs) : null;
+                if (rs.next()) {
+                    question = mapRow(rs);
+                }
             }
         } catch (SQLException e) {
             throw new DatabaseException("Failed to load question #" + questionId + ": " + e.getMessage(), e);
         }
+        if (question != null) {
+            question.setOptions(optionDAO.getOptionsByQuestion(question.getId()));
+        }
+        return question;
     }
 
     @Override
     public List<Question> getQuestionsByQuiz(int quizId) throws DatabaseException {
         String sql = BASE_SELECT + " WHERE quiz_id = ? ORDER BY question_id";
         List<Question> questions = new ArrayList<>();     // Demonstrates Java Collections
-        OptionDAO optionDAO = new OptionDAOImpl();        // composition of DAOs
         try (Connection conn = DatabaseConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, quizId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    Question question = mapRow(rs);
-                    question.setOptions(optionDAO.getOptionsByQuestion(question.getId()));
-                    questions.add(question);
+                    questions.add(mapRow(rs));
                 }
             }
         } catch (SQLException e) {
             throw new DatabaseException("Failed to load questions for quiz #" + quizId + ": " + e.getMessage(), e);
+        }
+        for (Question question : questions) {
+            question.setOptions(optionDAO.getOptionsByQuestion(question.getId()));
         }
         return questions;
     }

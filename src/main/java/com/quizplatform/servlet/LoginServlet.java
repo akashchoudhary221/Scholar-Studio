@@ -16,11 +16,8 @@ import java.io.IOException;
 import java.io.PrintWriter;
 
 /**
- * Demonstrates SERVLET INTEGRATION:
- *  - @WebServlet mapping (annotation based, also declared in web.xml)
- *  - doGet()  -> renders the login form
- *  - doPost() -> authenticates through the SAME service/DAO layer as the GUI
- *  - HttpSession -> role based session after login
+ * Scholar Studio Web Sign-In Servlet (/login).
+ * Preserves AuthenticationService validation, session rotation, and role-based routing.
  */
 @WebServlet(name = "LoginServlet", urlPatterns = {"/login"})
 public class LoginServlet extends HttpServlet {
@@ -56,11 +53,17 @@ public class LoginServlet extends HttpServlet {
         try {
             User user = authService.login(email, password);
 
+            // Prevent session fixation by rotating/recreating the session upon authentication
+            HttpSession previous = request.getSession(false);
+            if (previous != null) {
+                previous.invalidate();
+            }
             HttpSession session = request.getSession(true);
             session.setAttribute("userId", user.getId());
             session.setAttribute("userName", user.getName());
             session.setAttribute("userEmail", user.getEmail());
             session.setAttribute("role", user.getRole().name());
+            WebPages.getOrCreateCsrfToken(session);
 
             String target = "/quiz";
             if (user.getRole() == Role.ADMIN) {
@@ -82,26 +85,50 @@ public class LoginServlet extends HttpServlet {
                             String error, String message) throws IOException {
         response.setContentType("text/html;charset=UTF-8");
         PrintWriter out = response.getWriter();
+        String ctx = request.getContextPath();
 
-        String body = "<section class=\"card narrow\">"
-                + "<h2>Sign In</h2>"
-                + "<p class=\"subtitle\">Access your quiz evaluations and reports</p>"
+        String body = "<div class=\"auth-split\">"
+                + "  <aside class=\"auth-brand-col\">"
+                + "    <div>"
+                + "      <span class=\"eyebrow\" style=\"color:#93C5FD;\">Scholar Studio Edition</span>"
+                + "      <h2>QuizPlatform</h2>"
+                + "      <p>Academic assessment suite for timed evaluations, automated scoring, and faculty feedback.</p>"
+                + "      <div class=\"pillar-list\">"
+                + "        <div class=\"pillar-item\"><span class=\"pillar-num\">01</span><div><strong>Timed Assessments</strong><span>Live countdown &amp; auto-submit</span></div></div>"
+                + "        <div class=\"pillar-item\"><span class=\"pillar-num\">02</span><div><strong>Authoring Studio</strong><span>A-D banks &amp; approval review</span></div></div>"
+                + "        <div class=\"pillar-item\"><span class=\"pillar-num\">03</span><div><strong>Instant Analytics</strong><span>Detailed keys &amp; mentor notes</span></div></div>"
+                + "      </div>"
+                + "    </div>"
+                + "    <p>New students can self-register in the desktop client or sign in with an account created by Admin.</p>"
+                + "  </aside>"
+                + "  <section class=\"auth-form-col\">"
+                + WebPages.sectionHeader("01", "Sign In to Your Account", "Enter your registered email and password", null)
                 + (error != null ? WebPages.alert("error", error) : "")
                 + (message != null ? WebPages.alert("success", message) : "")
-                + "<form method=\"post\" action=\"" + request.getContextPath() + "/login\">"
-                + "  <label for=\"email\">Email Address</label>"
-                + "  <input type=\"email\" id=\"email\" name=\"email\" placeholder=\"e.g. student@quiz.com\" required autofocus>"
-                + "  <label for=\"password\">Password</label>"
-                + "  <input type=\"password\" id=\"password\" name=\"password\" placeholder=\"Enter your password\" required>"
-                + "  <button type=\"submit\" style=\"width: 100%; margin-top: 22px;\">Sign In &rarr;</button>"
-                + "</form>"
-                + "<div style=\"margin-top: 24px; padding: 14px; background: #f8fafc; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 13px;\">"
-                + "  <p style=\"font-weight: 600; margin-bottom: 4px;\">Preconfigured Demo Accounts:</p>"
-                + "  <p style=\"color: var(--text-muted); margin: 2px 0;\">&bull; Admin: <code>admin@quiz.com</code> / admin123</p>"
-                + "  <p style=\"color: var(--text-muted); margin: 2px 0;\">&bull; Creator: <code>creator@quiz.com</code> / creator123</p>"
-                + "  <p style=\"color: var(--text-muted); margin: 2px 0;\">&bull; Student: <code>student@quiz.com</code> / student123</p>"
+                + "    <form method=\"post\" action=\"" + ctx + "/login\">"
+                + "      <label for=\"email\">Email Address</label>"
+                + "      <input type=\"email\" id=\"email\" name=\"email\" placeholder=\"e.g. student@quiz.com\" required autofocus>"
+                + "      <label for=\"password\">Password</label>"
+                + "      <div class=\"input-row-pw\">"
+                + "        <input type=\"password\" id=\"password\" name=\"password\" placeholder=\"Enter your password\" required>"
+                + "        <button type=\"button\" class=\"toggle-pw-btn\" onclick=\"togglePw(this)\">Show</button>"
+                + "      </div>"
+                + "      <div class=\"form-actions\">"
+                + "        <button type=\"submit\" class=\"full\">Sign In</button>"
+                + "        <a class=\"button secondary full\" href=\"" + ctx + "/\">Back to Portal Home</a>"
+                + "      </div>"
+                + "    </form>"
+                + "    <div class=\"demo-box\">"
+                + "      <strong>Demo Evaluator Accounts</strong>"
+                + "      <div class=\"mono\">Admin: admin@quiz.com / admin123</div>"
+                + "      <div class=\"mono\">Creator: creator@quiz.com / creator123</div>"
+                + "      <div class=\"mono\">Participant: student@quiz.com / student123</div>"
+                + "    </div>"
+                + "  </section>"
                 + "</div>"
-                + "</section>";
+                + "<script>"
+                + "function togglePw(btn){var p=document.getElementById('password');if(p.type==='password'){p.type='text';btn.textContent='Hide';}else{p.type='password';btn.textContent='Show';}}"
+                + "</script>";
         out.print(WebPages.page(request, "Sign In", body));
     }
 }

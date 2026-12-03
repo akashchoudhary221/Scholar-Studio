@@ -1,7 +1,11 @@
 package com.quizplatform;
 
 import com.quizplatform.dao.AttemptDAO;
+import com.quizplatform.dao.QuestionDAO;
+import com.quizplatform.dao.ResultDAO;
 import com.quizplatform.dao.impl.AttemptDAOImpl;
+import com.quizplatform.dao.impl.QuestionDAOImpl;
+import com.quizplatform.dao.impl.ResultDAOImpl;
 import com.quizplatform.database.DatabaseConnection;
 import com.quizplatform.exception.DatabaseException;
 import com.quizplatform.exception.InvalidLoginException;
@@ -9,7 +13,16 @@ import com.quizplatform.exception.InvalidQuizException;
 import com.quizplatform.exception.InvalidUserException;
 import com.quizplatform.exception.QuizNotFoundException;
 import com.quizplatform.exception.TimeExpiredException;
+import com.quizplatform.gui.QuestionManagementPanel;
+import com.quizplatform.gui.QuizAttemptPanel;
+import com.quizplatform.exception.DatabaseException;
+import com.quizplatform.exception.InvalidLoginException;
+import com.quizplatform.exception.InvalidQuizException;
+import com.quizplatform.exception.InvalidUserException;
+import com.quizplatform.exception.QuizNotFoundException;
+import com.quizplatform.exception.TimeExpiredException;
 import com.quizplatform.model.Answer;
+import com.quizplatform.model.AttemptStatus;
 import com.quizplatform.model.Option;
 import com.quizplatform.model.Participant;
 import com.quizplatform.model.Question;
@@ -36,7 +49,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -361,5 +381,216 @@ class DatabaseOperationsTest {
             // restore the in-memory configuration for any later test
             DatabaseConnection.configure(H2_URL, "sa", "");
         }
+    }
+
+    @Test
+    @Order(6)
+    @DisplayName("QuestionManagementPanel + QuestionDAOImpl.getQuestionById(): A/B/C/D correct selection persists and loads options")
+    void questionAuthoringSupportsAllFourPositionsAndGetQuestionByIdLoadsOptions() throws Exception {
+        UserService userService = new UserService();
+        QuizService quizService = new QuizService();
+        QuestionDAO questionDAO = new QuestionDAOImpl();
+
+        QuizCreator creator = (QuizCreator) userService.getUserByEmail("flow.creator@example.com");
+        Quiz quiz = new Quiz("Option A-D Authoring Quiz", "Verifies A, B, C, D selection", 10);
+        quiz.setCreatedBy(creator.getId());
+        quizService.createQuiz(quiz);
+
+        List<String> choices = List.of("Choice Alpha", "Choice Beta", "Choice Gamma", "Choice Delta");
+
+        for (int correctIdx = 0; correctIdx < 4; correctIdx++) {
+            Question built = QuestionManagementPanel.buildQuestion(
+                    quiz.getId(), 0,
+                    "Question with correct option " + (char) ('A' + correctIdx),
+                    2, "Explanation " + correctIdx, choices, correctIdx);
+
+            long correctCount = built.getOptions().stream().filter(Option::isCorrect).count();
+            assertEquals(1, correctCount, "Exactly one option must be marked correct in memory");
+            assertEquals(correctIdx + 1, built.getCorrectOption().getOptionOrder());
+
+            quizService.addQuestion(built);
+
+            Question loadedById = questionDAO.getQuestionById(built.getId());
+            assertNotNull(loadedById, "getQuestionById must return the saved question");
+            assertEquals(4, loadedById.getOptions().size(),
+                    "getQuestionById must load all 4 options");
+            long dbCorrectCount = loadedById.getOptions().stream().filter(Option::isCorrect).count();
+            assertEquals(1, dbCorrectCount, "Exactly one option must be persisted as correct");
+            assertEquals(correctIdx + 1, loadedById.getCorrectOption().getOptionOrder(),
+                    "Persisted correct option order must match selected A/B/C/D index");
+        }
+
+        assertNull(questionDAO.getQuestionById(999999), "Missing question id must return null");
+    }
+
+    @Test
+    @Order(7)
+    @DisplayName("QuizAttemptPanel timer lifecycle + ResultDAO duplicate attempt prevention")
+    void quizAttemptPanelLifecycleAndDuplicatePrevention() throws Exception {
+        UserService userService = new UserService();
+        QuizService quizService = new QuizService();
+        ResultDAO resultDAO = new ResultDAOImpl();
+
+        QuizCreator creator = (QuizCreator) userService.getUserByEmail("flow.creator@example.com");
+        Participant participant = (Participant) userService.getUserByEmail("submit.user@example.com");
+
+        Quiz emptyQuiz = new Quiz("Empty Quiz", "No questions yet", 5);
+        emptyQuiz.setCreatedBy(creator.getId());
+        quizService.createQuiz(emptyQuiz);
+
+        Quiz quizWithQ = new Quiz("Lifecycle Quiz", "Tests timer start and cancellation", 5);
+        quizWithQ.setCreatedBy(creator.getId());
+        quizService.createQuiz(quizWithQ);
+        Question q = new Question("Generic List<String> question?", 1, "Uses generics");
+        q.setQuizId(quizWithQ.getId());
+        q.addOption(new Option("Yes", 1, true));
+        q.addOption(new Option("No", 2, false));
+        quizService.addQuestion(q);
+
+        QuizAttemptPanel attemptPanel = new QuizAttemptPanel(null, participant);
+        assertFalse(attemptPanel.isAttemptInProgress(), "Fresh panel should not have active attempt");
+
+        // Starting an empty quiz must return false and stay inactive
+        assertFalse(attemptPanel.prepareQuiz(emptyQuiz, false));
+        assertFalse(attemptPanel.isAttemptInProgress());
+
+        // Starting a valid quiz starts timer and marks attempt active
+        assertTrue(attemptPanel.prepareQuiz(quizWithQ));
+        assertTrue(attemptPanel.isAttemptInProgress());
+
+        // Starting again cancels prior timer cleanly and remains active
+        assertTrue(attemptPanel.prepareQuiz(quizWithQ));
+        assertTrue(attemptPanel.isAttemptInProgress());
+
+        // Cancelling (e.g., navigation away or logout) stops timer and clears active state
+        attemptPanel.cancelActiveAttempt();
+        assertFalse(attemptPanel.isAttemptInProgress());
+
+        // Duplicate result for the same attempt_id is rejected by DB unique constraint
+        Result existing = resultDAO.getResultsByParticipant(participant.getId()).get(0);
+        Result duplicate = new Result();
+        duplicate.setAttemptId(existing.getAttemptId());
+        duplicate.setQuizId(existing.getQuizId());
+        duplicate.setParticipantId(existing.getParticipantId());
+        duplicate.setTotalQuestions(1);
+        duplicate.setAttemptedQuestions(1);
+        duplicate.setCorrectAnswers(1);
+        duplicate.setIncorrectAnswers(0);
+        duplicate.setTotalMarks(1);
+        duplicate.setObtainedMarks(1);
+        duplicate.setPercentage(100.0);
+        duplicate.setTimeTakenSeconds(10);
+        assertThrows(DatabaseException.class, () -> resultDAO.saveResult(duplicate),
+                "Duplicate result for the same attempt_id must be rejected");
+    }
+
+    @Test
+    @Order(8)
+    @DisplayName("ResultService: idempotent submission prevents duplicate results while allowing multiple legitimate attempts")
+    void serviceLevelIdempotencyAndMultipleAttempts() throws Exception {
+        UserService userService = new UserService();
+        QuizService quizService = new QuizService();
+        AttemptDAO attemptDAO = new AttemptDAOImpl();
+        ResultService serviceA = new ResultService();
+        ResultService serviceB = new ResultService();
+
+        QuizCreator creator = (QuizCreator) userService.getUserByEmail("flow.creator@example.com");
+        Participant participant = (Participant) userService.createUser(
+                new Participant(0, "Idempotency User", "idemp.user@example.com", "password123"));
+
+        Quiz quiz = new Quiz("Idempotency Quiz", "Verifies duplicate and multi-attempt handling", 10);
+        quiz.setCreatedBy(creator.getId());
+        quizService.createQuiz(quiz);
+
+        Question q1 = new Question("2 + 2 = ?", 2, "Math");
+        q1.setQuizId(quiz.getId());
+        q1.addOption(new Option("3", 1, false));
+        q1.addOption(new Option("4", 2, true));
+        quizService.addQuestion(q1);
+
+        List<Question> questions = quizService.getQuestionsForQuiz(quiz.getId());
+        long correctOptionId = questions.get(0).getCorrectOptionId();
+        List<Answer> correctAnswers = List.of(new Answer(questions.get(0).getId(), correctOptionId));
+
+        // 1. Sequential duplicate submission (e.g., repeated HTTP POST or double submit)
+        String token1 = UUID.randomUUID().toString();
+        int statsBefore = ResultManager.getInstance().getTotalSubmissions();
+
+        Result first = serviceA.submitAttempt(quiz, questions, participant.getId(),
+                participant.getName(), correctAnswers, 45, false, token1);
+        Result replay = serviceB.submitAttempt(quiz, questions, participant.getId(),
+                participant.getName(), correctAnswers, 0, false, token1);
+
+        assertEquals(first.getId(), replay.getId(), "Replay must return the same result id");
+        assertEquals(first.getAttemptId(), replay.getAttemptId(), "Replay must return the same attempt id");
+        assertEquals(1, serviceA.getHistory(participant.getId()).size(),
+                "Repeated submission of the same token must persist only one result");
+        assertEquals(1, attemptDAO.getAttemptsByParticipant(participant.getId()).size(),
+                "Repeated submission of the same token must persist only one attempt");
+        assertEquals(statsBefore + 1, ResultManager.getInstance().getTotalSubmissions(),
+                "ResultManager must count the attempt only once");
+
+        // 2. Concurrent overlapping submission requests for the same attempt token
+        String concurrentToken = UUID.randomUUID().toString();
+        int threadCount = 4;
+        ExecutorService pool = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch ready = new CountDownLatch(threadCount);
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<Result>> futures = new ArrayList<>();
+
+        for (int i = 0; i < threadCount; i++) {
+            final boolean timedOut = (i % 2 == 1);
+            Callable<Result> task = () -> {
+                ready.countDown();
+                go.await();
+                return new ResultService().submitAttempt(quiz, questions, participant.getId(),
+                        participant.getName(), correctAnswers, 60, timedOut, concurrentToken);
+            };
+            futures.add(pool.submit(task));
+        }
+
+        ready.await();
+        go.countDown();
+
+        List<Result> concurrentResults = new ArrayList<>();
+        for (Future<Result> future : futures) {
+            concurrentResults.add(future.get());
+        }
+        pool.shutdown();
+
+        int expectedResultId = concurrentResults.get(0).getId();
+        int expectedAttemptId = concurrentResults.get(0).getAttemptId();
+        for (Result r : concurrentResults) {
+            assertEquals(expectedResultId, r.getId(), "All concurrent callers must receive the same result");
+            assertEquals(expectedAttemptId, r.getAttemptId(), "All concurrent callers must share one attempt");
+        }
+        assertEquals(2, serviceA.getHistory(participant.getId()).size(),
+                "Concurrent overlapping requests must create only one additional result");
+        assertEquals(statsBefore + 2, ResultManager.getInstance().getTotalSubmissions(),
+                "ResultManager must increment once for the concurrent submission");
+
+        // 3. Failed validation does not poison token; retry (e.g., TimeExpiredException fallback) succeeds
+        String retryToken = UUID.randomUUID().toString();
+        assertThrows(TimeExpiredException.class, () -> serviceA.submitAttempt(
+                quiz, questions, participant.getId(), participant.getName(),
+                correctAnswers, 601, false, retryToken));
+        Result autoSubmitted = serviceA.submitAttempt(
+                quiz, questions, participant.getId(), participant.getName(),
+                correctAnswers, 600, true, retryToken);
+        assertEquals(AttemptStatus.AUTO_SUBMITTED,
+                attemptDAO.getAttemptById(autoSubmitted.getAttemptId()).getStatus());
+        assertEquals(100.0, autoSubmitted.getPercentage(), 0.001);
+
+        // 4. Legitimate new attempt on the same quiz with a fresh token succeeds cleanly
+        String newAttemptToken = UUID.randomUUID().toString();
+        long wrongOptionId = questions.get(0).getOptions().stream()
+                .filter(o -> !o.isCorrect()).findFirst().orElseThrow().getId();
+        Result fourth = serviceA.submitAttempt(quiz, questions, participant.getId(),
+                participant.getName(), List.of(new Answer(questions.get(0).getId(), wrongOptionId)),
+                30, false, newAttemptToken);
+        assertTrue(fourth.getAttemptId() > autoSubmitted.getAttemptId());
+        assertEquals(0.0, fourth.getPercentage(), 0.001);
+        assertEquals(4, serviceA.getHistory(participant.getId()).size(),
+                "All 4 distinct legitimate attempts must be preserved in history");
     }
 }

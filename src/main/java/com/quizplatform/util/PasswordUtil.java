@@ -36,11 +36,13 @@ public final class PasswordUtil {
         }
     }
 
-    /** Compares a plain password with a stored hash (constant usage of hash()). */
+    /** Compares a plain password with a stored hash using constant-time digest comparison. */
     public static boolean matches(String plainPassword, String storedHash) {
         if (plainPassword == null || storedHash == null) {
             return false;
         }
-        return hash(plainPassword).equals(storedHash.trim());
+        byte[] expected = hash(plainPassword).getBytes(StandardCharsets.UTF_8);
+        byte[] provided = storedHash.trim().toLowerCase().getBytes(StandardCharsets.UTF_8);
+        return MessageDigest.isEqual(expected, provided);
     }
 }

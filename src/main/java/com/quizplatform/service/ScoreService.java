@@ -17,14 +17,23 @@ import java.util.Map;
  * Calculates scores and generates performance reports.
  * Implements the ResultOperations interface.
  *
- * Example output:
- *   Total Questions: 10 | Correct: 8 | Incorrect: 2
- *   Score: 8/10  ->  80.00%
+ * Uses SystemSettingsService (pass_percentage) as the single source of truth
+ * for pass/fail evaluation and contextual feedback.
  */
 public class ScoreService implements ResultOperations {
 
     private static final DateTimeFormatter DATE_TIME =
             DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss");
+
+    private final SystemSettingsService settingsService;
+
+    public ScoreService() {
+        this(new SystemSettingsService());
+    }
+
+    public ScoreService(SystemSettingsService settingsService) {
+        this.settingsService = settingsService != null ? settingsService : new SystemSettingsService();
+    }
 
     // Demonstrates INTERFACE IMPLEMENTATION
     @Override
@@ -68,6 +77,7 @@ public class ScoreService implements ResultOperations {
         double percentage = totalMarks == 0
                 ? 0.0
                 : Math.round((obtainedMarks * 100.0 / totalMarks) * 100.0) / 100.0;
+        double passThreshold = settingsService.getPassPercentage();
 
         result.setAttemptedQuestions(attempted);
         result.setCorrectAnswers(correct);
@@ -75,20 +85,25 @@ public class ScoreService implements ResultOperations {
         result.setTotalMarks(totalMarks);
         result.setObtainedMarks(obtainedMarks);
         result.setPercentage(percentage);
-        result.setFeedback(buildFeedback(percentage, correct, questions.size()));
+        result.setPassPercentage(passThreshold);
+        result.setFeedback(buildFeedback(percentage, passThreshold, correct, questions.size()));
         return result;
     }
 
-    /** Automatic feedback based on the achieved percentage. */
-    private String buildFeedback(double percentage, int correct, int total) {
-        if (percentage >= 80) {
+    /** Automatic feedback aligned with the configured pass threshold percentage. */
+    private String buildFeedback(double percentage, double passThreshold, int correct, int total) {
+        double highBand = Math.max(passThreshold, 80.0);
+        String passLabel = SystemSettingsService.formatPercentage(passThreshold) + "%";
+        if (percentage >= highBand && percentage >= passThreshold) {
             return "Excellent! You have a strong command of this topic (" + correct + "/" + total + " correct).";
-        } else if (percentage >= 60) {
-            return "Good work! Revise the questions you missed to reach the top band (" + correct + "/" + total + " correct).";
-        } else if (percentage >= 40) {
-            return "Average performance. Focus on the concepts behind the incorrect answers (" + correct + "/" + total + " correct).";
+        } else if (percentage >= passThreshold) {
+            return "Good work! You passed the " + passLabel + " requirement (" + correct + "/" + total + " correct).";
+        } else if (percentage >= 40.0) {
+            return "Average performance. Below the " + passLabel + " pass threshold — review missed concepts ("
+                    + correct + "/" + total + " correct).";
         }
-        return "Needs improvement. Please review the full topic before the next attempt (" + correct + "/" + total + " correct).";
+        return "Needs improvement. Below the " + passLabel + " pass threshold — review the topic before retrying ("
+                + correct + "/" + total + " correct).";
     }
 
     // Demonstrates INTERFACE IMPLEMENTATION
@@ -98,6 +113,8 @@ public class ScoreService implements ResultOperations {
             return "No result available.";
         }
         String submitted = result.getSubmittedAt() == null ? "-" : DATE_TIME.format(result.getSubmittedAt());
+        String thresholdLabel = SystemSettingsService.formatPercentage(result.getPassPercentage()) + "%";
+        String status = result.isPassed() ? "PASSED" : "FAILED";
         return String.join("\n",
                 "================ PERFORMANCE REPORT ================",
                 "Participant : " + result.getParticipantName(),
@@ -110,6 +127,7 @@ public class ScoreService implements ResultOperations {
                 "Incorrect Answers   : " + result.getIncorrectAnswers(),
                 "Score               : " + result.getObtainedMarks() + "/" + result.getTotalMarks(),
                 "Percentage          : " + result.getPercentage() + "%",
+                "Status              : " + status + " (Pass Mark: " + thresholdLabel + ")",
                 "Time Taken          : " + result.getFormattedTimeTaken(),
                 "-----------------------------------------------------",
                 "Feedback    : " + result.getFeedback(),

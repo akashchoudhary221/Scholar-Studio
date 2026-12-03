@@ -5,6 +5,7 @@ import com.quizplatform.dao.impl.UserDAOImpl;
 import com.quizplatform.exception.DatabaseException;
 import com.quizplatform.exception.InvalidUserException;
 import com.quizplatform.interfaces.UserOperations;
+import com.quizplatform.model.Role;
 import com.quizplatform.model.User;
 import com.quizplatform.util.PasswordUtil;
 import com.quizplatform.util.ValidationUtil;
@@ -67,6 +68,46 @@ public class UserService implements UserOperations {
         }
         userDAO.updateUser(user);
         return user;
+    }
+
+    /**
+     * Authorized admin user update preventing an active administrator from demoting themselves.
+     */
+    public User updateUser(User user, int actorId, Role actorRole) throws InvalidUserException, DatabaseException {
+        if (actorId <= 0 || actorRole != Role.ADMIN) {
+            throw new InvalidUserException("Access denied: administrator role is required to update users.");
+        }
+        if (user == null || user.getId() <= 0) {
+            throw new InvalidUserException("Please select a valid user to update.");
+        }
+        User existing = userDAO.getUserById(user.getId());
+        if (existing == null) {
+            throw new InvalidUserException("User #" + user.getId() + " does not exist anymore.");
+        }
+        if (user.getId() == actorId && existing.getRole() == Role.ADMIN && user.getRole() != Role.ADMIN) {
+            throw new InvalidUserException("Action blocked: you cannot demote your own active administrator account.");
+        }
+        return updateUser(user);
+    }
+
+    /**
+     * Authorized admin user deletion enforcing role authorization and blocking self-deletion.
+     */
+    public void deleteUser(int userId, int actorId, Role actorRole) throws InvalidUserException, DatabaseException {
+        if (actorId <= 0 || actorRole != Role.ADMIN) {
+            throw new InvalidUserException("Access denied: administrator role is required to delete users.");
+        }
+        if (userId <= 0) {
+            throw new InvalidUserException("Please select a valid user to delete.");
+        }
+        if (userId == actorId) {
+            throw new InvalidUserException("Action blocked: you cannot delete your own active administrator account.");
+        }
+        User existing = userDAO.getUserById(userId);
+        if (existing == null) {
+            throw new InvalidUserException("User #" + userId + " was not found.");
+        }
+        userDAO.deleteUser(userId);
     }
 
     @Override
